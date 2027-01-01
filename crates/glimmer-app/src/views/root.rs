@@ -1,6 +1,6 @@
 use crate::assets::GlimmerAssets;
 use crate::hotkey::HotkeyManager;
-use crate::theme::Theme;
+use crate::theme::{Palette, Theme};
 use glimmer_apps::AppSearchProvider;
 use glimmer_apps::actions::launch_app;
 use glimmer_core::{
@@ -44,6 +44,7 @@ enum SettingsRow {
     MaxResults,
     StartInTray,
     Blur,
+    Theme,
     Back,
 }
 
@@ -59,6 +60,7 @@ impl SettingsRow {
                 Self::MaxResults,
                 Self::StartInTray,
                 Self::Blur,
+                Self::Theme,
                 Self::Back,
             ]
         }
@@ -71,6 +73,7 @@ impl SettingsRow {
                 Self::MaxResults,
                 Self::StartInTray,
                 Self::Blur,
+                Self::Theme,
                 Self::Back,
             ]
         }
@@ -694,17 +697,33 @@ impl GlimmerRoot {
                 cx.notify();
             }
             "left" => {
-                if rows[self.settings_index] == SettingsRow::MaxResults {
-                    self.config.max_results = self.config.max_results.saturating_sub(10).max(10);
-                    self.save_config();
-                    cx.notify();
+                match rows[self.settings_index] {
+                    SettingsRow::MaxResults => {
+                        self.config.max_results = self.config.max_results.saturating_sub(10).max(10);
+                        self.save_config();
+                        cx.notify();
+                    }
+                    SettingsRow::Theme => {
+                        self.config.theme = self.config.theme.prev();
+                        self.save_config();
+                        cx.notify();
+                    }
+                    _ => {}
                 }
             }
             "right" => {
-                if rows[self.settings_index] == SettingsRow::MaxResults {
-                    self.config.max_results = (self.config.max_results + 10).min(200);
-                    self.save_config();
-                    cx.notify();
+                match rows[self.settings_index] {
+                    SettingsRow::MaxResults => {
+                        self.config.max_results = (self.config.max_results + 10).min(200);
+                        self.save_config();
+                        cx.notify();
+                    }
+                    SettingsRow::Theme => {
+                        self.config.theme = self.config.theme.next();
+                        self.save_config();
+                        cx.notify();
+                    }
+                    _ => {}
                 }
             }
             "backspace" => {
@@ -788,16 +807,21 @@ impl GlimmerRoot {
                 self.save_config();
                 cx.notify();
             }
+            SettingsRow::Theme => {
+                self.config.theme = self.config.theme.next();
+                self.status_message = Some(format!("Theme: {}", self.config.theme.label()));
+                self.save_config();
+                cx.notify();
+            }
             SettingsRow::Back => {
                 self.set_pane(ActivePane::Launcher, window, cx);
             }
         }
     }
 
-    fn render_launcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_launcher(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.results.len();
-        let indexing = self.files_provider.is_indexing();
-        let indexed = self.files_provider.indexed_count();
+        let _ = (self.files_provider.is_indexing(), self.files_provider.indexed_count());
         let selected_index = self.selected_index;
         let view = cx.entity().clone();
 
@@ -810,12 +834,12 @@ impl GlimmerRoot {
                     div()
                         .w(px(1.5))
                         .h(px(18.0))
-                        .bg(rgb(Theme::TEXT_SECONDARY))
+                        .bg(rgb(palette.text_secondary))
                         .rounded(px(1.0)),
                 )
                 .child(
                     div()
-                        .text_color(rgb(Theme::TEXT_MUTED))
+                        .text_color(rgb(palette.text_muted))
                         .child("Search files and commands..."),
                 )
         } else {
@@ -825,14 +849,14 @@ impl GlimmerRoot {
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_color(rgb(Theme::TEXT_PRIMARY))
+                        .text_color(rgb(palette.text_primary))
                         .child(self.query.clone()),
                 )
                 .child(
                     div()
                         .w(px(1.5))
                         .h(px(18.0))
-                        .bg(rgb(Theme::TEXT_SECONDARY))
+                        .bg(rgb(palette.text_secondary))
                         .rounded(px(1.0)),
                 )
         };
@@ -845,15 +869,15 @@ impl GlimmerRoot {
             .py(px(3.0))
             .rounded(px(6.0))
             .bg(if self.settings_button_focused {
-                rgb(Theme::BG_ROW_SELECTED)
+                rgb(palette.bg_row_selected)
             } else {
                 rgba(0x00000000)
             })
             .text_size(px(12.0))
             .text_color(if self.settings_button_focused {
-                rgb(Theme::TEXT_PRIMARY)
+                rgb(palette.text_primary)
             } else {
-                rgb(Theme::TEXT_SECONDARY)
+                rgb(palette.text_secondary)
             })
             .cursor_pointer()
             .on_mouse_down(gpui::MouseButton::Left, {
@@ -865,7 +889,7 @@ impl GlimmerRoot {
                 }
             })
             .child("Settings")
-            .child(keycap("⇥", self.config.blur));
+            .child(keycap("⇥", self.config.blur, palette));
 
         let (scroll_y, max_scroll_y) = {
             let base = &self.launcher_scroll.0.borrow().base_handle;
@@ -977,7 +1001,7 @@ impl GlimmerRoot {
                                         .path(icon_svg)
                                         .w(px(14.0))
                                         .h(px(14.0))
-                                        .text_color(rgb(Theme::TEXT_PRIMARY)),
+                                        .text_color(rgb(Theme::ICON_TEXT)),
                                 )
                         };
 
@@ -1019,7 +1043,7 @@ impl GlimmerRoot {
                                                 div()
                                                     .flex_shrink_0()
                                                     .text_size(px(13.0))
-                                                    .text_color(rgb(Theme::TEXT_PRIMARY))
+                                                    .text_color(rgb(palette.text_primary))
                                                     .child(item.title.clone()),
                                             )
                                             .child(
@@ -1027,7 +1051,7 @@ impl GlimmerRoot {
                                                     .min_w_0()
                                                     .overflow_hidden()
                                                     .text_size(px(12.0))
-                                                    .text_color(rgb(Theme::TEXT_SECONDARY))
+                                                    .text_color(rgb(palette.text_secondary))
                                                     .child(item.subtitle.clone()),
                                             ),
                                     ),
@@ -1037,7 +1061,7 @@ impl GlimmerRoot {
                                     .flex_shrink_0()
                                     .pl(px(12.0))
                                     .text_size(px(12.0))
-                                    .text_color(rgb(Theme::TEXT_SECONDARY))
+                                    .text_color(rgb(palette.text_secondary))
                                     .child(kind_label),
                             )
                     })
@@ -1055,7 +1079,7 @@ impl GlimmerRoot {
                 .items_center()
                 .justify_center()
                 .text_size(px(13.0))
-                .text_color(rgb(Theme::TEXT_MUTED))
+                .text_color(rgb(palette.text_muted))
                 .child(if self.query.is_empty() {
                     "Start typing to search files..."
                 } else {
@@ -1064,14 +1088,6 @@ impl GlimmerRoot {
                 .into_any_element()
         } else {
             list.into_any_element()
-        };
-
-        let left_footer_text = if let Some(msg) = &self.status_message {
-            msg.clone()
-        } else if indexing {
-            format!("Indexing {indexed}...")
-        } else {
-            format!("Glimmer · {indexed} files")
         };
 
         let primary_label = self
@@ -1115,7 +1131,7 @@ impl GlimmerRoot {
                             .child(
                                 div()
                                     .text_size(px(15.0))
-                                    .text_color(rgb(Theme::TEXT_SECONDARY))
+                                    .text_color(rgb(palette.text_secondary))
                                     .child("◆"),
                             )
                             .child(query_display),
@@ -1134,7 +1150,7 @@ impl GlimmerRoot {
                         .px(px(18.0))
                         .pb(px(4.0))
                         .text_size(px(11.0))
-                        .text_color(rgb(Theme::TEXT_SECONDARY))
+                        .text_color(rgb(palette.text_secondary))
                         .child("Results"),
                 )
                 // Results list (relative viewport with smooth sliding highlight pill and native alpha fade)
@@ -1154,9 +1170,9 @@ impl GlimmerRoot {
                     }
 
                     let row_selected_bg = if self.config.blur {
-                        rgba(Theme::BG_ROW_SELECTED_BLUR)
+                        rgba(palette.bg_row_selected_blur)
                     } else {
-                        rgb(Theme::BG_ROW_SELECTED)
+                        rgb(palette.bg_row_selected)
                     };
                     if count > 0 && !self.settings_button_focused {
                         container = container.child(
@@ -1198,31 +1214,31 @@ impl GlimmerRoot {
                                         .h(px(26.0))
                                         .rounded(px(999.0))
                                         .bg(if self.config.blur {
-                                            rgba(Theme::BG_FOOTER_PILL_BLUR)
+                                            rgba(palette.bg_footer_pill_blur)
                                         } else {
-                                            rgb(Theme::BG_FOOTER_PILL)
+                                            rgb(palette.bg_footer_pill)
                                         })
                                         .border_1()
                                         .border_color(if self.config.blur {
-                                            rgba(Theme::BORDER_KEYCAP_BLUR)
+                                            rgba(palette.border_keycap_blur)
                                         } else {
-                                            rgb(Theme::BORDER_KEYCAP)
+                                            rgb(palette.border_keycap)
                                         })
                                         .text_size(px(11.0))
-                                        .text_color(rgb(Theme::TEXT_SECONDARY))
+                                        .text_color(rgb(palette.text_secondary))
                                         .cursor_pointer()
                                         .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                                             footer_view_eq.update(cx, |this, cx| {
                                                 this.set_pane(ActivePane::Settings, window, cx);
                                             });
                                         })
-                                        .child("="),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(rgb(Theme::TEXT_MUTED))
-                                        .child(left_footer_text),
+                                        .child(
+                                            svg()
+                                                .path(GlimmerAssets::SETTINGS)
+                                                .w(px(14.0))
+                                                .h(px(14.0))
+                                                .text_color(rgb(palette.text_secondary)),
+                                        ),
                                 ),
                         )
                         .child(
@@ -1234,15 +1250,15 @@ impl GlimmerRoot {
                                 .h(px(30.0))
                                 .rounded(px(999.0))
                                 .bg(if self.config.blur {
-                                    rgba(Theme::BG_FOOTER_PILL_BLUR)
+                                    rgba(palette.bg_footer_pill_blur)
                                 } else {
-                                    rgb(Theme::BG_FOOTER_PILL)
+                                    rgb(palette.bg_footer_pill)
                                 })
                                 .border_1()
                                 .border_color(if self.config.blur {
-                                    rgba(Theme::BORDER_KEYCAP_BLUR)
+                                    rgba(palette.border_keycap_blur)
                                 } else {
-                                    rgb(Theme::BORDER_KEYCAP)
+                                    rgb(palette.border_keycap)
                                 })
                                 .child(
                                     div()
@@ -1250,7 +1266,7 @@ impl GlimmerRoot {
                                         .items_center()
                                         .gap(px(6.0))
                                         .text_size(px(11.5))
-                                        .text_color(rgb(Theme::TEXT_PRIMARY))
+                                        .text_color(rgb(palette.text_primary))
                                         .cursor_pointer()
                                         .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                                             if let Some(act) = selected_action.clone() {
@@ -1260,7 +1276,7 @@ impl GlimmerRoot {
                                             }
                                         })
                                         .child(primary_label)
-                                        .child(keycap("↵", self.config.blur)),
+                                        .child(keycap("↵", self.config.blur, palette)),
                                 )
                                 .child(
                                     div()
@@ -1268,7 +1284,7 @@ impl GlimmerRoot {
                                         .items_center()
                                         .gap(px(5.0))
                                         .text_size(px(11.5))
-                                        .text_color(rgb(Theme::TEXT_SECONDARY))
+                                        .text_color(rgb(palette.text_secondary))
                                         .cursor_pointer()
                                         .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                                             footer_view_settings.update(cx, |this, cx| {
@@ -1276,8 +1292,8 @@ impl GlimmerRoot {
                                             });
                                         })
                                         .child("Settings")
-                                        .child(keycap("Ctrl", self.config.blur))
-                                        .child(keycap(",", self.config.blur)),
+                                        .child(keycap("Ctrl", self.config.blur, palette))
+                                        .child(keycap(",", self.config.blur, palette)),
                                 ),
                         ),
                 );
@@ -1286,7 +1302,7 @@ impl GlimmerRoot {
         root_col
     }
 
-    fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_settings(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = SettingsRow::all();
         let active_idx = self.settings_index;
         let view = cx.entity().clone();
@@ -1376,6 +1392,11 @@ impl GlimmerRoot {
                         "OFF".into()
                     },
                 ),
+                SettingsRow::Theme => (
+                    "Theme",
+                    "Use ← / → or ↵ to switch System / Light / Dark",
+                    self.config.theme.label().into(),
+                ),
                 SettingsRow::Back => (
                     "Back to Launcher",
                     "Or press Esc at any time",
@@ -1410,13 +1431,13 @@ impl GlimmerRoot {
                             .child(
                                 div()
                                     .text_size(px(12.5))
-                                    .text_color(rgb(Theme::TEXT_PRIMARY))
+                                    .text_color(rgb(palette.text_primary))
                                     .child(title),
                             )
                             .child(
                                 div()
                                     .text_size(px(10.0))
-                                    .text_color(rgb(Theme::TEXT_MUTED))
+                                    .text_color(rgb(palette.text_muted))
                                     .child(subtitle),
                             ),
                     )
@@ -1427,15 +1448,15 @@ impl GlimmerRoot {
                             .rounded(px(4.0))
                             .squircle()
                             .bg(if self.config.blur {
-                                rgba(Theme::BG_KEYCAP_BLUR)
+                                rgba(palette.bg_keycap_blur)
                             } else {
-                                rgb(Theme::BG_KEYCAP)
+                                rgb(palette.bg_keycap)
                             })
                             .text_size(px(11.0))
                             .text_color(if focused {
-                                rgb(Theme::TEXT_PRIMARY)
+                                rgb(palette.text_primary)
                             } else {
-                                rgb(Theme::TEXT_SECONDARY)
+                                rgb(palette.text_secondary)
                             })
                             .child(value),
                     ),
@@ -1461,13 +1482,13 @@ impl GlimmerRoot {
                             .items_center()
                             .gap(px(10.0))
                             .text_size(px(15.0))
-                            .text_color(rgb(Theme::TEXT_PRIMARY))
+                            .text_color(rgb(palette.text_primary))
                             .child("Glimmer Settings"),
                     )
                     .child(
                         div()
                             .text_size(px(11.0))
-                            .text_color(rgb(Theme::TEXT_MUTED))
+                            .text_color(rgb(palette.text_muted))
                             .child(SharedString::from(
                                 Config::config_path().display().to_string(),
                             )),
@@ -1494,9 +1515,9 @@ impl GlimmerRoot {
                             .rounded(px(8.0))
                             .squircle()
                             .bg(if self.config.blur {
-                                rgba(Theme::BG_ROW_SELECTED_BLUR)
+                                rgba(palette.bg_row_selected_blur)
                             } else {
-                                rgb(Theme::BG_ROW_SELECTED)
+                                rgb(palette.bg_row_selected)
                             }),
                     )
                     .child(list_container)
@@ -1513,7 +1534,7 @@ impl GlimmerRoot {
                     .child(
                         div()
                             .text_size(px(11.5))
-                            .text_color(rgb(Theme::TEXT_MUTED))
+                            .text_color(rgb(palette.text_muted))
                             .child(
                                 self.status_message
                                     .clone()
@@ -1529,18 +1550,18 @@ impl GlimmerRoot {
                             .h(px(28.0))
                             .rounded(px(999.0))
                             .bg(if self.config.blur {
-                                rgba(Theme::BG_FOOTER_PILL_BLUR)
+                                rgba(palette.bg_footer_pill_blur)
                             } else {
-                                rgb(Theme::BG_FOOTER_PILL)
+                                rgb(palette.bg_footer_pill)
                             })
                             .border_1()
                             .border_color(if self.config.blur {
-                                rgba(Theme::BORDER_KEYCAP_BLUR)
+                                rgba(palette.border_keycap_blur)
                             } else {
-                                rgb(Theme::BORDER_KEYCAP)
+                                rgb(palette.border_keycap)
                             })
                             .text_size(px(11.5))
-                            .text_color(rgb(Theme::TEXT_SECONDARY))
+                            .text_color(rgb(palette.text_secondary))
                             .cursor_pointer()
                             .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                                 view.update(cx, |this, cx| {
@@ -1548,13 +1569,13 @@ impl GlimmerRoot {
                                 });
                             })
                             .child("Back")
-                            .child(keycap("Esc", self.config.blur)),
+                            .child(keycap("Esc", self.config.blur, palette)),
                     ),
             )
     }
 }
 
-fn keycap(label: &'static str, blur: bool) -> impl IntoElement {
+fn keycap(label: &'static str, blur: bool, palette: Palette) -> impl IntoElement {
     div()
         .flex()
         .items_center()
@@ -1565,18 +1586,18 @@ fn keycap(label: &'static str, blur: bool) -> impl IntoElement {
         .rounded(px(4.0))
         .squircle()
         .bg(if blur {
-            rgba(Theme::BG_KEYCAP_BLUR)
+            rgba(palette.bg_keycap_blur)
         } else {
-            rgb(Theme::BG_KEYCAP)
+            rgb(palette.bg_keycap)
         })
         .border_1()
         .border_color(if blur {
-            rgba(Theme::BORDER_KEYCAP_BLUR)
+            rgba(palette.border_keycap_blur)
         } else {
-            rgb(Theme::BORDER_KEYCAP)
+            rgb(palette.border_keycap)
         })
         .text_size(px(10.0))
-        .text_color(rgb(Theme::TEXT_SECONDARY))
+        .text_color(rgb(palette.text_secondary))
         .child(label)
 }
 
@@ -1588,6 +1609,7 @@ impl Focusable for GlimmerRoot {
 
 impl Render for GlimmerRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Theme::resolve(self.config.theme, window.appearance());
         let card_height = self.window_height.clamp(Theme::SEARCH_BAR_HEIGHT, Theme::WINDOW_HEIGHT);
         if self.config.blur {
             // Wait a couple frames so Wayland/Mutter commits the centered full-height
@@ -1608,9 +1630,9 @@ impl Render for GlimmerRoot {
             .w_full()
             .h(px(card_height))
             .bg(if self.config.blur {
-                rgba(Theme::BG_WINDOW_BLUR)
+                rgba(palette.bg_window_blur)
             } else {
-                rgb(Theme::BG_WINDOW)
+                rgb(palette.bg_window)
             })
             .rounded(px(16.0))
             .squircle()
@@ -1619,11 +1641,11 @@ impl Render for GlimmerRoot {
                 cx.stop_propagation();
             })
             .child(match self.pane {
-                ActivePane::Launcher => self.render_launcher(cx).into_any_element(),
-                ActivePane::Settings => self.render_settings(cx).into_any_element(),
+                ActivePane::Launcher => self.render_launcher(palette, cx).into_any_element(),
+                ActivePane::Settings => self.render_settings(palette, cx).into_any_element(),
             });
         if self.config.blur {
-            card = card.border_1().border_color(rgba(Theme::BORDER_BLUR));
+            card = card.border_1().border_color(rgba(palette.border_blur));
         }
 
         div()

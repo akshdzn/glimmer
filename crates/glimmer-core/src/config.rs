@@ -4,6 +4,41 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::System => Self::Light,
+            Self::Light => Self::Dark,
+            Self::Dark => Self::System,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::System => Self::Dark,
+            Self::Light => Self::System,
+            Self::Dark => Self::Light,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -14,6 +49,7 @@ pub struct Config {
     pub max_results: usize,
     pub start_in_tray: bool,
     pub blur: bool,
+    pub theme: ThemeMode,
 }
 
 impl Default for Config {
@@ -33,6 +69,7 @@ impl Default for Config {
             max_results: 50,
             start_in_tray: true,
             blur: false,
+            theme: ThemeMode::System,
         }
     }
 }
@@ -78,5 +115,6 @@ mod tests {
         assert!(decoded.start_in_tray);
         assert!(!decoded.show_hidden);
         assert!(!decoded.blur);
+        assert_eq!(decoded.theme, ThemeMode::System);
     }
 }

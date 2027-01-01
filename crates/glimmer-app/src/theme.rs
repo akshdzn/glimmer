@@ -1,26 +1,74 @@
-/// Opaque dark neutral palette modeled directly after Raycast (no backdrop blur).
+use glimmer_core::ThemeMode;
+use gpui::WindowAppearance;
+
+/// Active surface/typography palette resolved for the current Light or Dark theme.
+#[derive(Debug, Clone, Copy)]
+pub struct Palette {
+    pub bg_window: u32,
+    pub bg_window_blur: u32,
+    pub bg_row_selected: u32,
+    pub bg_row_selected_blur: u32,
+    pub bg_footer_pill: u32,
+    pub bg_footer_pill_blur: u32,
+    pub bg_keycap: u32,
+    pub bg_keycap_blur: u32,
+
+    pub border_keycap: u32,
+    pub border_keycap_blur: u32,
+    pub border_blur: u32,
+
+    pub text_primary: u32,
+    pub text_secondary: u32,
+    pub text_muted: u32,
+}
+
+impl Palette {
+    /// Raycast-inspired dark neutral palette.
+    pub const fn dark() -> Self {
+        Self {
+            bg_window: 0x1a1a1c,
+            bg_window_blur: 0x1a1a1cb8,
+            bg_row_selected: 0x2e2e32,
+            bg_row_selected_blur: 0xffffff18,
+            bg_footer_pill: 0x222225,
+            bg_footer_pill_blur: 0xffffff12,
+            bg_keycap: 0x2c2c30,
+            bg_keycap_blur: 0xffffff18,
+            border_keycap: 0x3a3a40,
+            border_keycap_blur: 0xffffff22,
+            border_blur: 0xffffff1f,
+            text_primary: 0xf0f0f2,
+            text_secondary: 0x8e8e93,
+            text_muted: 0x636369,
+        }
+    }
+
+    /// Clean Raycast-inspired light neutral palette.
+    pub const fn light() -> Self {
+        Self {
+            bg_window: 0xf5f5f7,
+            bg_window_blur: 0xf5f5f7c4,
+            bg_row_selected: 0xe5e5ea,
+            bg_row_selected_blur: 0x00000010,
+            bg_footer_pill: 0xebebef,
+            bg_footer_pill_blur: 0x0000000d,
+            bg_keycap: 0xe2e2e7,
+            bg_keycap_blur: 0x00000010,
+            border_keycap: 0xd1d1d6,
+            border_keycap_blur: 0x00000018,
+            border_blur: 0x0000001a,
+            text_primary: 0x1c1c1e,
+            text_secondary: 0x636366,
+            text_muted: 0x8e8e93,
+        }
+    }
+}
+
 pub struct Theme;
 
 impl Theme {
-    // Surfaces
-    pub const BG_WINDOW: u32 = 0x1a1a1c;
-    pub const BG_WINDOW_BLUR: u32 = 0x1a1a1cb8;
-    pub const BG_ROW_SELECTED: u32 = 0x2e2e32;
-    pub const BG_ROW_SELECTED_BLUR: u32 = 0xffffff18;
-    pub const BG_FOOTER_PILL: u32 = 0x222225;
-    pub const BG_FOOTER_PILL_BLUR: u32 = 0xffffff12;
-    pub const BG_KEYCAP: u32 = 0x2c2c30;
-    pub const BG_KEYCAP_BLUR: u32 = 0xffffff18;
-
-    // Hairline strictly for tiny keycaps / floating footer pill
-    pub const BORDER_KEYCAP: u32 = 0x3a3a40;
-    pub const BORDER_KEYCAP_BLUR: u32 = 0xffffff22;
-    pub const BORDER_BLUR: u32 = 0xffffff1f;
-
-    // Typography
-    pub const TEXT_PRIMARY: u32 = 0xf0f0f2;
-    pub const TEXT_SECONDARY: u32 = 0x8e8e93;
-    pub const TEXT_MUTED: u32 = 0x636369;
+    // Icon glyphs inside colored accent tiles stay bright in both themes.
+    pub const ICON_TEXT: u32 = 0xf0f0f2;
 
     // Small Raycast-style icon tile accents
     pub const ICON_CMD_BG: u32 = 0x4b7bf5;
@@ -33,4 +81,15 @@ impl Theme {
     pub const WINDOW_WIDTH: f32 = 660.0;
     pub const WINDOW_HEIGHT: f32 = 420.0;
     pub const SEARCH_BAR_HEIGHT: f32 = 52.0;
+
+    pub fn resolve(mode: ThemeMode, system_appearance: WindowAppearance) -> Palette {
+        match mode {
+            ThemeMode::Light => Palette::light(),
+            ThemeMode::Dark => Palette::dark(),
+            ThemeMode::System => match system_appearance {
+                WindowAppearance::Light | WindowAppearance::VibrantLight => Palette::light(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark => Palette::dark(),
+            },
+        }
+    }
 }
