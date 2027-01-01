@@ -17,8 +17,9 @@ use glimmer_apps::AppSearchProvider;
 use glimmer_core::{Config, ProviderRegistry};
 use glimmer_files::FileSearchProvider;
 use gpui::{
-    App, AppContext, Bounds, Entity, QuitMode, TitlebarOptions, WindowBackgroundAppearance,
-    WindowBounds, WindowDecorations, WindowHandle, WindowOptions, px, size,
+    App, AppContext, Bounds, Corners, Entity, QuitMode, TitlebarOptions,
+    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowHandle, WindowOptions, px,
+    size,
 };
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -284,6 +285,7 @@ fn open_or_focus_window(
     let state_c = Arc::clone(state);
 
     let open_task = cx.open_window(options, move |window, cx| {
+        window.set_client_corner_radii(Corners::all(px(16.0)));
         let root = cx.new(|cx| {
             GlimmerRoot::new(
                 pane,
