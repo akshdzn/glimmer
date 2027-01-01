@@ -1,0 +1,79 @@
+use crate::hotkey::Hotkey;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub hotkey: Option<Hotkey>,
+    pub search_roots: Vec<PathBuf>,
+    pub ignored_dirs: Vec<String>,
+    pub show_hidden: bool,
+    pub max_results: usize,
+    pub start_in_tray: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        Self {
+            hotkey: Some(Hotkey::default()), // Super+Shift+Space
+            search_roots: vec![home],
+            ignored_dirs: vec![
+                ".git".into(),
+                "node_modules".into(),
+                "target".into(),
+                ".cache".into(),
+                ".local/share/Trash".into(),
+            ],
+            show_hidden: false,
+            max_results: 50,
+            start_in_tray: true,
+        }
+    }
+}
+
+impl Config {
+    pub fn config_path() -> PathBuf {
+        let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+        base.join("glimmer").join("config.toml")
+    }
+
+    pub fn load() -> Self {
+        let path = Self::config_path();
+        match fs::read_to_string(&path) {
+            Ok(raw) => toml::from_str(&raw).unwrap_or_default(),
+            Err(_) => Self::default(),
+        }
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let path = Self::config_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("Failed to create config dir {}", parent.display()))?;
+        }
+        let body = toml::to_string_pretty(self).context("Failed to serialize config")?;
+        fs::write(&path, body)
+            .with_context(|| format!("Failed to write config file {}", path.display()))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_roundtrips_toml() {
+        let cfg = Config::default();
+        let encoded = toml::to_string_pretty(&cfg).unwrap();
+        let decoded: Config = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded.hotkey, Some(Hotkey::super_shift_space()));
+        assert_eq!(decoded.max_results, 50);
+        assert!(decoded.start_in_tray);
+        assert!(!decoded.show_hidden);
+    }
+}

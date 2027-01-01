@@ -1,0 +1,17 @@
+[package]
+name = "glimmer-files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+dirs.workspace = true
+glimmer-core = { path = "../glimmer-core" }
+ignore.workspace = true
+nucleo.workspace = true
+open.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
