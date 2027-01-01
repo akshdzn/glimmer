@@ -551,51 +551,58 @@ impl GlimmerRoot {
 
         let query_display = if self.query.is_empty() {
             div()
-                .text_color(rgb(Theme::TEXT_MUTED))
-                .child("Search files or type 'settings'...")
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .w(px(1.5))
+                        .h(px(18.0))
+                        .bg(rgb(Theme::TEXT_SECONDARY))
+                        .rounded(px(1.0)),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(Theme::TEXT_MUTED))
+                        .child("Search files and commands..."),
+                )
         } else {
             div()
-                .text_color(rgb(Theme::TEXT_PRIMARY))
-                .child(self.query.clone())
-        };
-
-        let status_pill = if indexing {
-            div()
-                .px(px(8.0))
-                .py(px(2.0))
-                .rounded(px(6.0))
-                .bg(rgb(Theme::BG_BADGE))
-                .text_size(px(11.0))
-                .text_color(rgb(Theme::TEXT_ACCENT))
-                .child(format!("Indexing {indexed}..."))
-        } else {
-            div()
-                .px(px(8.0))
-                .py(px(2.0))
-                .rounded(px(6.0))
-                .bg(rgb(Theme::BG_BADGE))
-                .text_size(px(11.0))
-                .text_color(rgb(Theme::TEXT_MUTED))
-                .child(format!("{indexed} files"))
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_color(rgb(Theme::TEXT_PRIMARY))
+                        .child(self.query.clone()),
+                )
+                .child(
+                    div()
+                        .w(px(1.5))
+                        .h(px(18.0))
+                        .bg(rgb(Theme::TEXT_SECONDARY))
+                        .rounded(px(1.0)),
+                )
         };
 
         let settings_btn = div()
-            .px(px(8.0))
-            .py(px(4.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(6.0))
+            .py(px(3.0))
             .rounded(px(6.0))
-            .border_1()
-            .border_color(if self.settings_button_focused {
-                rgb(Theme::BORDER_FOCUS)
-            } else {
-                rgba(0x00000000)
-            })
             .bg(if self.settings_button_focused {
                 rgb(Theme::BG_ROW_SELECTED)
             } else {
                 rgba(0x00000000)
             })
             .text_size(px(12.0))
-            .text_color(rgb(Theme::TEXT_SECONDARY))
+            .text_color(if self.settings_button_focused {
+                rgb(Theme::TEXT_PRIMARY)
+            } else {
+                rgb(Theme::TEXT_SECONDARY)
+            })
             .cursor_pointer()
             .on_mouse_down(gpui::MouseButton::Left, {
                 let view = view.clone();
@@ -605,7 +612,8 @@ impl GlimmerRoot {
                     });
                 }
             })
-            .child("Settings");
+            .child("Settings")
+            .child(keycap("⇥"));
 
         let list = uniform_list("glimmer-results", count, {
             let results = self.results.clone();
@@ -615,10 +623,20 @@ impl GlimmerRoot {
                     .map(|ix| {
                         let item = &results[ix];
                         let is_selected = ix == selected_index;
-                        let badge = match &item.icon {
-                            ItemIcon::File { is_dir: true, .. } => "DIR",
-                            ItemIcon::File { is_dir: false, .. } => "FILE",
-                            ItemIcon::Command(_) => "CMD",
+                        let (icon_glyph, icon_bg, kind_label) = match &item.icon {
+                            ItemIcon::File { is_dir: true, .. } => {
+                                ("D", Theme::ICON_DIR_BG, "Folder")
+                            }
+                            ItemIcon::File { is_dir: false, .. } => {
+                                ("F", Theme::ICON_FILE_BG, "File")
+                            }
+                            ItemIcon::Command("cmd:settings") => {
+                                ("S", Theme::ICON_SETTINGS_BG, "Command")
+                            }
+                            ItemIcon::Command("cmd:quit") => {
+                                ("Q", Theme::ICON_QUIT_BG, "Command")
+                            }
+                            ItemIcon::Command(_) => ("R", Theme::ICON_CMD_BG, "Command"),
                         };
                         let action_to_run = item.primary_action().cloned();
                         let view_row = view.clone();
@@ -629,17 +647,11 @@ impl GlimmerRoot {
                             .items_center()
                             .justify_between()
                             .w_full()
-                            .h(px(44.0))
-                            .px(px(12.0))
+                            .h(px(36.0))
+                            .px(px(10.0))
                             .rounded(px(8.0))
                             .bg(if is_selected {
                                 rgb(Theme::BG_ROW_SELECTED)
-                            } else {
-                                rgba(0x00000000)
-                            })
-                            .border_1()
-                            .border_color(if is_selected {
-                                rgb(Theme::BORDER_FOCUS)
                             } else {
                                 rgba(0x00000000)
                             })
@@ -656,49 +668,54 @@ impl GlimmerRoot {
                                     .flex()
                                     .items_center()
                                     .gap(px(10.0))
+                                    .min_w_0()
+                                    .flex_1()
                                     .overflow_hidden()
                                     .child(
                                         div()
-                                            .px(px(5.0))
-                                            .py(px(2.0))
-                                            .rounded(px(4.0))
-                                            .bg(rgb(Theme::BG_BADGE))
-                                            .text_size(px(10.0))
-                                            .text_color(if matches!(item.icon, ItemIcon::Command(_)) {
-                                                rgb(Theme::TEXT_ACCENT)
-                                            } else {
-                                                rgb(Theme::TEXT_SECONDARY)
-                                            })
-                                            .child(badge),
+                                            .flex()
+                                            .flex_shrink_0()
+                                            .items_center()
+                                            .justify_center()
+                                            .w(px(20.0))
+                                            .h(px(20.0))
+                                            .rounded(px(5.0))
+                                            .bg(rgb(icon_bg))
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(Theme::TEXT_PRIMARY))
+                                            .child(icon_glyph),
                                     )
                                     .child(
                                         div()
                                             .flex()
-                                            .flex_col()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .min_w_0()
                                             .overflow_hidden()
                                             .child(
                                                 div()
+                                                    .flex_shrink_0()
                                                     .text_size(px(13.0))
                                                     .text_color(rgb(Theme::TEXT_PRIMARY))
                                                     .child(item.title.clone()),
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(11.0))
-                                                    .text_color(rgb(Theme::TEXT_MUTED))
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .text_size(px(12.0))
+                                                    .text_color(rgb(Theme::TEXT_SECONDARY))
                                                     .child(item.subtitle.clone()),
                                             ),
                                     ),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(Theme::TEXT_MUTED))
-                                    .child(if is_selected {
-                                        item.primary_action().map(|a| a.label()).unwrap_or("")
-                                    } else {
-                                        ""
-                                    }),
+                                    .flex_shrink_0()
+                                    .pl(px(12.0))
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(Theme::TEXT_SECONDARY))
+                                    .child(kind_label),
                             )
                     })
                     .collect()
@@ -726,41 +743,63 @@ impl GlimmerRoot {
             list.into_any_element()
         };
 
+        let left_footer_text = if let Some(msg) = &self.status_message {
+            msg.clone()
+        } else if indexing {
+            format!("Indexing {indexed}...")
+        } else {
+            format!("Glimmer · {indexed} files")
+        };
+
+        let primary_label = self
+            .results
+            .get(self.selected_index)
+            .and_then(|i| i.primary_action())
+            .map(|a| a.label())
+            .unwrap_or("Open");
+
         div()
             .flex()
             .flex_col()
             .size_full()
-            // Search header
+            // Search header (seamless with window surface, Raycast style)
             .child(
                 div()
                     .flex()
+                    .flex_shrink_0()
                     .items_center()
                     .justify_between()
                     .px(px(16.0))
-                    .h(px(54.0))
-                    .border_b_1()
-                    .border_color(rgb(Theme::BORDER_SUBTLE))
+                    .h(px(52.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(10.0))
+                            .gap(px(12.0))
                             .text_size(px(16.0))
                             .child(
                                 div()
-                                    .text_color(rgb(Theme::TEXT_ACCENT))
-                                    .child("✦"),
+                                    .text_size(px(15.0))
+                                    .text_color(rgb(Theme::TEXT_SECONDARY))
+                                    .child("◆"),
                             )
                             .child(query_display),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(status_pill)
-                            .child(settings_btn),
-                    ),
+                    .child(settings_btn),
+            )
+            // Section label
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(18.0))
+                    .pb(px(4.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(Theme::TEXT_SECONDARY))
+                    .child(if self.query.is_empty() {
+                        "Suggestions"
+                    } else {
+                        "Results"
+                    }),
             )
             // Results list
             .child(
@@ -769,29 +808,80 @@ impl GlimmerRoot {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .p(px(8.0))
+                    .px(px(8.0))
+                    .pb(px(6.0))
                     .overflow_hidden()
                     .child(body),
             )
-            // Footer
+            // Raycast-style bottom bar with floating action pill
             .child(
                 div()
                     .flex()
+                    .flex_shrink_0()
                     .items_center()
                     .justify_between()
-                    .px(px(14.0))
-                    .h(px(34.0))
-                    .border_t_1()
-                    .border_color(rgb(Theme::BORDER_SUBTLE))
-                    .bg(rgb(Theme::BG_SURFACE))
-                    .text_size(px(11.0))
-                    .text_color(rgb(Theme::TEXT_MUTED))
+                    .px(px(12.0))
+                    .h(px(42.0))
                     .child(
-                        self.status_message
-                            .clone()
-                            .unwrap_or_else(|| "↑↓ Navigate · ↵ Open · Ctrl+↵ Reveal · Ctrl+Y Copy".into()),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(26.0))
+                                    .h(px(26.0))
+                                    .rounded(px(999.0))
+                                    .bg(rgb(Theme::BG_FOOTER_PILL))
+                                    .border_1()
+                                    .border_color(rgb(Theme::BORDER_KEYCAP))
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(Theme::TEXT_SECONDARY))
+                                    .child("="),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(Theme::TEXT_MUTED))
+                                    .child(left_footer_text),
+                            ),
                     )
-                    .child("Ctrl+, Settings · Esc Hide"),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.0))
+                            .px(px(12.0))
+                            .h(px(30.0))
+                            .rounded(px(999.0))
+                            .bg(rgb(Theme::BG_FOOTER_PILL))
+                            .border_1()
+                            .border_color(rgb(Theme::BORDER_KEYCAP))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(Theme::TEXT_PRIMARY))
+                                    .child(primary_label)
+                                    .child(keycap("↵")),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(Theme::TEXT_SECONDARY))
+                                    .child("Settings")
+                                    .child(keycap("Ctrl"))
+                                    .child(keycap(",")),
+                            ),
+                    ),
             )
     }
 
@@ -832,8 +922,8 @@ impl GlimmerRoot {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.settings_scroll)
-            .gap(px(6.0))
-            .p(px(12.0));
+            .gap(px(3.0))
+            .p(px(6.0));
 
         for (ix, row) in rows.iter().copied().enumerate() {
             let focused = ix == active_idx;
@@ -891,19 +981,13 @@ impl GlimmerRoot {
                     .items_center()
                     .justify_between()
                     .w_full()
-                    .px(px(12.0))
-                    .py(px(10.0))
-                    .rounded(px(8.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
                     .bg(if focused {
                         rgb(Theme::BG_ROW_SELECTED)
                     } else {
-                        rgb(Theme::BG_SURFACE)
-                    })
-                    .border_1()
-                    .border_color(if focused {
-                        rgb(Theme::BORDER_FOCUS)
-                    } else {
-                        rgb(Theme::BORDER_SUBTLE)
+                        rgba(0x00000000)
                     })
                     .cursor_pointer()
                     .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
@@ -916,29 +1000,29 @@ impl GlimmerRoot {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
+                            .gap(px(1.0))
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(px(12.5))
                                     .text_color(rgb(Theme::TEXT_PRIMARY))
                                     .child(title),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(px(10.0))
                                     .text_color(rgb(Theme::TEXT_MUTED))
                                     .child(subtitle),
                             ),
                     )
                     .child(
                         div()
-                            .px(px(8.0))
-                            .py(px(3.0))
-                            .rounded(px(6.0))
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
                             .bg(rgb(Theme::BG_KEYCAP))
-                            .text_size(px(12.0))
+                            .text_size(px(11.0))
                             .text_color(if focused {
-                                rgb(Theme::TEXT_ACCENT)
+                                rgb(Theme::TEXT_PRIMARY)
                             } else {
                                 rgb(Theme::TEXT_SECONDARY)
                             })
@@ -959,9 +1043,7 @@ impl GlimmerRoot {
                     .items_center()
                     .justify_between()
                     .px(px(16.0))
-                    .h(px(54.0))
-                    .border_b_1()
-                    .border_color(rgb(Theme::BORDER_SUBTLE))
+                    .h(px(52.0))
                     .child(
                         div()
                             .flex()
@@ -996,21 +1078,53 @@ impl GlimmerRoot {
                     .flex_shrink_0()
                     .items_center()
                     .justify_between()
-                    .px(px(14.0))
-                    .h(px(34.0))
-                    .border_t_1()
-                    .border_color(rgb(Theme::BORDER_SUBTLE))
-                    .bg(rgb(Theme::BG_SURFACE))
-                    .text_size(px(11.0))
-                    .text_color(rgb(Theme::TEXT_MUTED))
+                    .px(px(12.0))
+                    .h(px(42.0))
                     .child(
-                        self.status_message
-                            .clone()
-                            .unwrap_or_else(|| "↑↓ / Tab Move · ↵ / Space Activate".into()),
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(Theme::TEXT_MUTED))
+                            .child(
+                                self.status_message
+                                    .clone()
+                                    .unwrap_or_else(|| "↑↓ / Tab Move · ↵ / Space Activate".into()),
+                            ),
                     )
-                    .child("Esc Back"),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .px(px(10.0))
+                            .h(px(28.0))
+                            .rounded(px(999.0))
+                            .bg(rgb(Theme::BG_FOOTER_PILL))
+                            .border_1()
+                            .border_color(rgb(Theme::BORDER_KEYCAP))
+                            .text_size(px(11.5))
+                            .text_color(rgb(Theme::TEXT_SECONDARY))
+                            .child("Back")
+                            .child(keycap("Esc")),
+                    ),
             )
     }
+}
+
+fn keycap(label: &'static str) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .min_w(px(18.0))
+        .h(px(18.0))
+        .px(px(4.0))
+        .rounded(px(4.0))
+        .bg(rgb(Theme::BG_KEYCAP))
+        .border_1()
+        .border_color(rgb(Theme::BORDER_KEYCAP))
+        .text_size(px(10.0))
+        .text_color(rgb(Theme::TEXT_SECONDARY))
+        .child(label)
 }
 
 impl Focusable for GlimmerRoot {
@@ -1029,9 +1143,7 @@ impl Render for GlimmerRoot {
             .flex_col()
             .size_full()
             .bg(rgb(Theme::BG_WINDOW))
-            .border_1()
-            .border_color(rgb(Theme::BORDER_SUBTLE))
-            .rounded(px(12.0))
+            .rounded(px(16.0))
             .overflow_hidden()
             .child(match self.pane {
                 ActivePane::Launcher => self.render_launcher(cx).into_any_element(),
