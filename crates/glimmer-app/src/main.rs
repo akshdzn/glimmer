@@ -14,8 +14,8 @@ use crate::views::root::ActivePane;
 use glimmer_core::{Config, ProviderRegistry};
 use glimmer_files::FileSearchProvider;
 use gpui::{
-    App, AppContext, Bounds, Entity, TitlebarOptions, WindowBounds, WindowDecorations,
-    WindowHandle, WindowOptions, px, size,
+    App, AppContext, Bounds, Entity, QuitMode, TitlebarOptions, WindowBackgroundAppearance,
+    WindowBounds, WindowDecorations, WindowHandle, WindowOptions, px, size,
 };
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -60,9 +60,23 @@ fn main() {
     }));
 
     let start_in_tray = config.start_in_tray;
-    let app = gpui_platform::application();
+    let app = gpui_platform::application().with_quit_mode(QuitMode::Explicit);
 
     app.run(move |cx: &mut App| {
+        let state_closed = Arc::clone(&state);
+        cx.on_window_closed(move |_cx, window_id| {
+            let mut st = state_closed.lock().unwrap();
+            if st
+                .handle
+                .as_ref()
+                .is_some_and(|h| h.window_id() == window_id)
+            {
+                st.handle = None;
+                st.root = None;
+            }
+        })
+        .detach();
+
         if !start_in_tray {
             open_or_focus_window(
                 ActivePane::Launcher,
@@ -219,6 +233,9 @@ fn open_or_focus_window(
         (st.os_shortcut_label.clone(), st.status_message.clone())
     };
 
+    // Always open at full max height with a transparent window background so Mutter
+    // centers the expanded palette perfectly while the inner card grows downward
+    // from the exact top position.
     let bounds = Bounds::centered(
         None,
         size(px(Theme::WINDOW_WIDTH), px(Theme::WINDOW_HEIGHT)),
@@ -232,6 +249,7 @@ fn open_or_focus_window(
             ..Default::default()
         }),
         window_decorations: Some(WindowDecorations::Client),
+        window_background: WindowBackgroundAppearance::Transparent,
         is_resizable: false,
         focus: true,
         show: true,

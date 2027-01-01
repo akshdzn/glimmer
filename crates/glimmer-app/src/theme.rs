@@ -25,4 +25,5 @@ impl Theme {
 
     pub const WINDOW_WIDTH: f32 = 660.0;
     pub const WINDOW_HEIGHT: f32 = 420.0;
+    pub const SEARCH_BAR_HEIGHT: f32 = 52.0;
 }

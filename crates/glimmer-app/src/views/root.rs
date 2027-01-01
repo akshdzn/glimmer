@@ -90,6 +90,10 @@ pub struct GlimmerRoot {
     highlight_anim_gen: usize,
     settings_button_focused: bool,
 
+    // Window height animation
+    window_height: f32,
+    resize_anim_gen: usize,
+
     // Settings state
     settings_index: usize,
     settings_scroll: ScrollHandle,
@@ -128,6 +132,14 @@ impl GlimmerRoot {
             highlight_y: 0.0,
             highlight_anim_gen: 0,
             settings_button_focused: false,
+            // Window height animation
+            window_height: if initial_pane == ActivePane::Launcher {
+                Theme::SEARCH_BAR_HEIGHT
+            } else {
+                Theme::WINDOW_HEIGHT
+            },
+            resize_anim_gen: 0,
+
             // Settings state
             settings_index: 0,
             settings_scroll: ScrollHandle::new(),
@@ -157,6 +169,7 @@ impl GlimmerRoot {
             self.settings_highlight_y = settings_row_top(self.settings_index);
             self.settings_highlight_anim_gen += 1;
         }
+        self.animate_window_height(window, cx);
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -205,6 +218,70 @@ impl GlimmerRoot {
                             return false;
                         }
                         root.highlight_y += diff * 0.28;
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn target_window_height(&self) -> f32 {
+        match self.pane {
+            ActivePane::Settings => Theme::WINDOW_HEIGHT,
+            ActivePane::Launcher => {
+                if self.query.trim().is_empty() {
+                    Theme::SEARCH_BAR_HEIGHT
+                } else if self.results.is_empty() {
+                    Theme::SEARCH_BAR_HEIGHT + 22.0 + 56.0 + 42.0
+                } else {
+                    let visible_rows = self.results.len().min(8) as f32;
+                    (Theme::SEARCH_BAR_HEIGHT
+                        + 22.0
+                        + visible_rows * LAUNCHER_ROW_HEIGHT
+                        + 8.0
+                        + 42.0)
+                        .min(Theme::WINDOW_HEIGHT)
+                }
+            }
+        }
+    }
+
+    fn animate_window_height(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.target_window_height();
+        if (target - self.window_height).abs() < 0.75 {
+            self.window_height = target;
+            self.resize_anim_gen = self.resize_anim_gen.wrapping_add(1);
+            return;
+        }
+
+        self.resize_anim_gen = self.resize_anim_gen.wrapping_add(1);
+        let my_gen = self.resize_anim_gen;
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(8))
+                    .await;
+
+                let keep_going = this
+                    .update(cx, |root, cx| {
+                        if root.resize_anim_gen != my_gen {
+                            return false;
+                        }
+                        let target = root.target_window_height();
+                        let diff = target - root.window_height;
+                        if diff.abs() < 0.75 {
+                            root.window_height = target;
+                            cx.notify();
+                            return false;
+                        }
+                        root.window_height += diff * 0.24;
                         cx.notify();
                         true
                     })
@@ -423,6 +500,7 @@ impl GlimmerRoot {
                 self.snap_launcher_highlight();
                 self.refresh_results();
                 self.launcher_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                self.animate_window_height(window, cx);
                 cx.notify();
             }
             _ => {
@@ -435,6 +513,7 @@ impl GlimmerRoot {
                             self.snap_launcher_highlight();
                             self.refresh_results();
                             self.launcher_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                            self.animate_window_height(window, cx);
                             cx.notify();
                         }
                     } else if key.len() == 1 {
@@ -444,6 +523,7 @@ impl GlimmerRoot {
                         self.snap_launcher_highlight();
                         self.refresh_results();
                         self.launcher_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                        self.animate_window_height(window, cx);
                         cx.notify();
                     }
                 }
@@ -886,11 +966,13 @@ impl GlimmerRoot {
             .and_then(|i| i.primary_action())
             .cloned();
 
-        div()
+        let show_results = !self.query.trim().is_empty();
+
+        let mut root_col = div()
             .flex()
             .flex_col()
             .size_full()
-            // Search header (seamless with window surface, Raycast style)
+            // Search header (always visible; standalone when query is empty)
             .child(
                 div()
                     .flex()
@@ -898,7 +980,7 @@ impl GlimmerRoot {
                     .items_center()
                     .justify_between()
                     .px(px(16.0))
-                    .h(px(52.0))
+                    .h(px(Theme::SEARCH_BAR_HEIGHT))
                     .child(
                         div()
                             .flex()
@@ -914,148 +996,150 @@ impl GlimmerRoot {
                             .child(query_display),
                     )
                     .child(settings_btn),
-            )
+            );
+
+        if show_results {
             // Section label
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .px(px(18.0))
-                    .pb(px(4.0))
-                    .text_size(px(11.0))
-                    .text_color(rgb(Theme::TEXT_SECONDARY))
-                    .child(if self.query.is_empty() {
-                        "Suggestions"
-                    } else {
-                        "Results"
-                    }),
-            )
-            // Results list (relative viewport with smooth sliding highlight pill)
-            .child({
-                let scroll_y: f32 = self
-                    .launcher_scroll
-                    .0
-                    .borrow()
-                    .base_handle
-                    .offset()
-                    .y
-                    .into();
-                let pill_top = self.highlight_y + scroll_y;
+            root_col = root_col
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(18.0))
+                        .pb(px(4.0))
+                        .text_size(px(11.0))
+                        .text_color(rgb(Theme::TEXT_SECONDARY))
+                        .child("Results"),
+                )
+                // Results list (relative viewport with smooth sliding highlight pill)
+                .child({
+                    let scroll_y: f32 = self
+                        .launcher_scroll
+                        .0
+                        .borrow()
+                        .base_handle
+                        .offset()
+                        .y
+                        .into();
+                    let pill_top = self.highlight_y + scroll_y;
 
-                let mut container = div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .px(px(8.0))
-                    .pb(px(6.0))
-                    .overflow_hidden();
+                    let mut container = div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .px(px(8.0))
+                        .pb(px(6.0))
+                        .overflow_hidden();
 
-                if count > 0 && !self.settings_button_focused {
-                    container = container.child(
-                        div()
-                            .absolute()
-                            .top(px(pill_top))
-                            .left(px(8.0))
-                            .right(px(8.0))
-                            .h(px(LAUNCHER_ROW_HEIGHT))
-                            .rounded(px(8.0))
-                            .bg(rgb(Theme::BG_ROW_SELECTED)),
-                    );
-                }
+                    if count > 0 && !self.settings_button_focused {
+                        container = container.child(
+                            div()
+                                .absolute()
+                                .top(px(pill_top))
+                                .left(px(8.0))
+                                .right(px(8.0))
+                                .h(px(LAUNCHER_ROW_HEIGHT))
+                                .rounded(px(8.0))
+                                .bg(rgb(Theme::BG_ROW_SELECTED)),
+                        );
+                    }
 
-                container.child(body)
-            })
-            // Raycast-style bottom bar with floating action pill
-            .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .justify_between()
-                    .px(px(12.0))
-                    .h(px(42.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .w(px(26.0))
-                                    .h(px(26.0))
-                                    .rounded(px(999.0))
-                                    .bg(rgb(Theme::BG_FOOTER_PILL))
-                                    .border_1()
-                                    .border_color(rgb(Theme::BORDER_KEYCAP))
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(Theme::TEXT_SECONDARY))
-                                    .cursor_pointer()
-                                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                                        footer_view_eq.update(cx, |this, cx| {
-                                            this.set_pane(ActivePane::Settings, window, cx);
-                                        });
-                                    })
-                                    .child("="),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(rgb(Theme::TEXT_MUTED))
-                                    .child(left_footer_text),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(12.0))
-                            .px(px(12.0))
-                            .h(px(30.0))
-                            .rounded(px(999.0))
-                            .bg(rgb(Theme::BG_FOOTER_PILL))
-                            .border_1()
-                            .border_color(rgb(Theme::BORDER_KEYCAP))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .text_size(px(11.5))
-                                    .text_color(rgb(Theme::TEXT_PRIMARY))
-                                    .cursor_pointer()
-                                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                                        if let Some(act) = selected_action.clone() {
-                                            footer_view_open.update(cx, |this, cx| {
-                                                this.execute_action(act, window, cx);
+                    container.child(body)
+                })
+                // Raycast-style bottom bar with floating action pill
+                .child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_between()
+                        .px(px(12.0))
+                        .h(px(42.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .w(px(26.0))
+                                        .h(px(26.0))
+                                        .rounded(px(999.0))
+                                        .bg(rgb(Theme::BG_FOOTER_PILL))
+                                        .border_1()
+                                        .border_color(rgb(Theme::BORDER_KEYCAP))
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(Theme::TEXT_SECONDARY))
+                                        .cursor_pointer()
+                                        .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                                            footer_view_eq.update(cx, |this, cx| {
+                                                this.set_pane(ActivePane::Settings, window, cx);
                                             });
-                                        }
-                                    })
-                                    .child(primary_label)
-                                    .child(keycap("↵")),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .text_size(px(11.5))
-                                    .text_color(rgb(Theme::TEXT_SECONDARY))
-                                    .cursor_pointer()
-                                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                                        footer_view_settings.update(cx, |this, cx| {
-                                            this.set_pane(ActivePane::Settings, window, cx);
-                                        });
-                                    })
-                                    .child("Settings")
-                                    .child(keycap("Ctrl"))
-                                    .child(keycap(",")),
-                            ),
-                    ),
-            )
+                                        })
+                                        .child("="),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(Theme::TEXT_MUTED))
+                                        .child(left_footer_text),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(12.0))
+                                .px(px(12.0))
+                                .h(px(30.0))
+                                .rounded(px(999.0))
+                                .bg(rgb(Theme::BG_FOOTER_PILL))
+                                .border_1()
+                                .border_color(rgb(Theme::BORDER_KEYCAP))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(Theme::TEXT_PRIMARY))
+                                        .cursor_pointer()
+                                        .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                                            if let Some(act) = selected_action.clone() {
+                                                footer_view_open.update(cx, |this, cx| {
+                                                    this.execute_action(act, window, cx);
+                                                });
+                                            }
+                                        })
+                                        .child(primary_label)
+                                        .child(keycap("↵")),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(Theme::TEXT_SECONDARY))
+                                        .cursor_pointer()
+                                        .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                                            footer_view_settings.update(cx, |this, cx| {
+                                                this.set_pane(ActivePane::Settings, window, cx);
+                                            });
+                                        })
+                                        .child("Settings")
+                                        .child(keycap("Ctrl"))
+                                        .child(keycap(",")),
+                                ),
+                        ),
+                );
+        }
+
+        root_col
     }
 
     fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1324,20 +1408,36 @@ impl Focusable for GlimmerRoot {
 
 impl Render for GlimmerRoot {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let card_height = self.window_height.clamp(Theme::SEARCH_BAR_HEIGHT, Theme::WINDOW_HEIGHT);
+        let card = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .h(px(card_height))
+            .bg(rgb(Theme::BG_WINDOW))
+            .rounded(px(16.0))
+            .overflow_hidden()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(match self.pane {
+                ActivePane::Launcher => self.render_launcher(cx).into_any_element(),
+                ActivePane::Settings => self.render_settings(cx).into_any_element(),
+            });
+
         div()
             .key_context("Glimmer")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.remove_window();
+            })
             .flex()
             .flex_col()
+            .justify_start()
             .size_full()
-            .bg(rgb(Theme::BG_WINDOW))
-            .rounded(px(16.0))
-            .overflow_hidden()
-            .child(match self.pane {
-                ActivePane::Launcher => self.render_launcher(cx).into_any_element(),
-                ActivePane::Settings => self.render_settings(cx).into_any_element(),
-            })
+            .bg(rgba(0x00000000))
+            .child(card)
     }
 }
 
