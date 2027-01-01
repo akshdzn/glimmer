@@ -1,3 +1,4 @@
+mod assets;
 mod commands;
 mod events;
 mod hotkey;
@@ -5,12 +6,14 @@ mod theme;
 mod tray;
 mod views;
 
+use crate::assets::GlimmerAssets;
 use crate::commands::BuiltinCommandProvider;
 use crate::events::AppEvent;
 use crate::hotkey::HotkeyManager;
 use crate::theme::Theme;
 use crate::views::GlimmerRoot;
 use crate::views::root::ActivePane;
+use glimmer_apps::AppSearchProvider;
 use glimmer_core::{Config, ProviderRegistry};
 use glimmer_files::FileSearchProvider;
 use gpui::{
@@ -32,18 +35,20 @@ fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "glimmer=info,glimmer_files=info".into()),
+                .unwrap_or_else(|_| "glimmer=info,glimmer_apps=info,glimmer_files=info".into()),
         )
         .init();
 
     let config = Config::load();
     info!("Loaded config from {}", Config::config_path().display());
 
+    let apps_provider = Arc::new(AppSearchProvider::new());
     let files_provider = Arc::new(FileSearchProvider::new(config.clone()));
     let cmd_provider = Arc::new(BuiltinCommandProvider::new());
 
     let mut registry = ProviderRegistry::new();
     registry.register(Arc::clone(&cmd_provider));
+    registry.register(Arc::clone(&apps_provider));
     registry.register(Arc::clone(&files_provider));
     registry.start_all();
     let registry = Arc::new(registry);
@@ -60,7 +65,9 @@ fn main() {
     }));
 
     let start_in_tray = config.start_in_tray;
-    let app = gpui_platform::application().with_quit_mode(QuitMode::Explicit);
+    let app = gpui_platform::application()
+        .with_assets(GlimmerAssets)
+        .with_quit_mode(QuitMode::Explicit);
 
     app.run(move |cx: &mut App| {
         let state_closed = Arc::clone(&state);
@@ -82,6 +89,7 @@ fn main() {
                 ActivePane::Launcher,
                 &config,
                 &registry,
+                &apps_provider,
                 &files_provider,
                 &hotkey_manager,
                 &state,
@@ -97,6 +105,7 @@ fn main() {
         let state_bg = Arc::clone(&state);
         let config_bg = config.clone();
         let registry_bg = Arc::clone(&registry);
+        let apps_bg = Arc::clone(&apps_provider);
         let files_bg = Arc::clone(&files_provider);
         let hotkey_bg = Arc::clone(&hotkey_manager);
 
@@ -125,6 +134,7 @@ fn main() {
                                 ActivePane::Launcher,
                                 &config_bg,
                                 &registry_bg,
+                                &apps_bg,
                                 &files_bg,
                                 &hotkey_bg,
                                 &state_bg,
@@ -137,6 +147,7 @@ fn main() {
                                 ActivePane::Launcher,
                                 &config_bg,
                                 &registry_bg,
+                                &apps_bg,
                                 &files_bg,
                                 &hotkey_bg,
                                 &state_bg,
@@ -149,6 +160,7 @@ fn main() {
                                 ActivePane::Settings,
                                 &config_bg,
                                 &registry_bg,
+                                &apps_bg,
                                 &files_bg,
                                 &hotkey_bg,
                                 &state_bg,
@@ -212,6 +224,7 @@ fn open_or_focus_window(
     pane: ActivePane,
     config: &Config,
     registry: &Arc<ProviderRegistry>,
+    apps_provider: &Arc<AppSearchProvider>,
     files_provider: &Arc<FileSearchProvider>,
     hotkey_manager: &Arc<HotkeyManager>,
     state: &Arc<Mutex<WindowState>>,
@@ -258,6 +271,7 @@ fn open_or_focus_window(
 
     let config_c = config.clone();
     let registry_c = Arc::clone(registry);
+    let apps_c = Arc::clone(apps_provider);
     let files_c = Arc::clone(files_provider);
     let hotkey_c = Arc::clone(hotkey_manager);
     let state_c = Arc::clone(state);
@@ -268,6 +282,7 @@ fn open_or_focus_window(
                 pane,
                 config_c,
                 registry_c,
+                apps_c,
                 files_c,
                 hotkey_c,
                 os_shortcut_label,

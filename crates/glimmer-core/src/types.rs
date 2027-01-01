@@ -28,6 +28,10 @@ pub enum ItemIcon {
         extension: Option<String>,
     },
     Command(&'static str),
+    App {
+        icon_name: Option<String>,
+        icon_path: Option<PathBuf>,
+    },
 }
 
 /// Action executed when the user activates a search item.
@@ -35,6 +39,12 @@ pub enum ItemIcon {
 pub enum Action {
     OpenPath(PathBuf),
     RevealInFileManager(PathBuf),
+    LaunchApp {
+        id: String,
+        desktop_file: Option<PathBuf>,
+        exec: String,
+        terminal: bool,
+    },
     CopyToClipboard(String),
     OpenSettings,
     ReindexFiles,
@@ -46,6 +56,7 @@ impl Action {
         match self {
             Self::OpenPath(_) => "Open",
             Self::RevealInFileManager(_) => "Reveal in Folder",
+            Self::LaunchApp { .. } => "Launch",
             Self::CopyToClipboard(_) => "Copy Path",
             Self::OpenSettings => "Open Settings",
             Self::ReindexFiles => "Reindex Files",

@@ -1,5 +1,8 @@
+use crate::assets::GlimmerAssets;
 use crate::hotkey::HotkeyManager;
 use crate::theme::Theme;
+use glimmer_apps::AppSearchProvider;
+use glimmer_apps::actions::launch_app;
 use glimmer_core::{
     Action, Config, Hotkey, HotkeyCode, ItemIcon, ProviderRegistry, Query, SearchItem,
     SearchProvider,
@@ -9,8 +12,8 @@ use glimmer_files::actions::{open_path, reveal_in_file_manager};
 use gpui::{
     App, ClipboardItem, Context, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, ScrollHandle, ScrollStrategy, SharedString,
-    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, px, rgb, rgba,
-    uniform_list,
+    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, img, px, rgb,
+    rgba, svg, uniform_list,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -78,6 +81,7 @@ pub struct GlimmerRoot {
     // Core services
     config: Config,
     registry: Arc<ProviderRegistry>,
+    apps_provider: Arc<AppSearchProvider>,
     files_provider: Arc<FileSearchProvider>,
     hotkey_manager: Arc<HotkeyManager>,
 
@@ -111,6 +115,7 @@ impl GlimmerRoot {
         initial_pane: ActivePane,
         config: Config,
         registry: Arc<ProviderRegistry>,
+        apps_provider: Arc<AppSearchProvider>,
         files_provider: Arc<FileSearchProvider>,
         hotkey_manager: Arc<HotkeyManager>,
         os_shortcut_label: Option<String>,
@@ -123,6 +128,7 @@ impl GlimmerRoot {
             focus_handle,
             config,
             registry,
+            apps_provider,
             files_provider,
             hotkey_manager,
             query: String::new(),
@@ -361,8 +367,9 @@ impl GlimmerRoot {
     }
 
     fn trigger_reindex(&mut self) {
+        self.apps_provider.refresh();
         self.files_provider.reindex(self.config.clone());
-        self.status_message = Some("Reindexing files...".into());
+        self.status_message = Some("Reindexing apps and files...".into());
     }
 
     fn execute_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
@@ -380,6 +387,21 @@ impl GlimmerRoot {
                     warn!("Failed to reveal {}: {err}", path.display());
                     self.status_message = Some(format!("Could not reveal file: {err}"));
                 } else {
+                    window.remove_window();
+                }
+            }
+            Action::LaunchApp {
+                id,
+                desktop_file,
+                exec,
+                terminal,
+            } => {
+                if let Err(err) = launch_app(desktop_file.as_deref(), &exec, terminal) {
+                    warn!("Failed to launch app {id}: {err}");
+                    self.status_message = Some(format!("Could not launch app: {err}"));
+                } else {
+                    let count = self.apps_provider.record_launch(&id);
+                    info!("Launched app {id} (count: {count})");
                     window.remove_window();
                 }
             }
@@ -827,23 +849,96 @@ impl GlimmerRoot {
                     .map(|ix| {
                         let item = &results[ix];
                         let is_selected = ix == selected_index;
-                        let (icon_glyph, icon_bg, kind_label) = match &item.icon {
+                        let (icon_svg, icon_bg, kind_label, app_icon_path) = match &item.icon {
                             ItemIcon::File { is_dir: true, .. } => {
-                                ("D", Theme::ICON_DIR_BG, "Folder")
+                                (GlimmerAssets::FOLDER, Theme::ICON_DIR_BG, "Folder", None)
                             }
-                            ItemIcon::File { is_dir: false, .. } => {
-                                ("F", Theme::ICON_FILE_BG, "File")
+                            ItemIcon::File {
+                                is_dir: false,
+                                extension,
+                            } => {
+                                let is_text = extension.as_deref().is_some_and(|e| {
+                                    matches!(
+                                        e.to_ascii_lowercase().as_str(),
+                                        "txt"
+                                            | "md"
+                                            | "markdown"
+                                            | "rs"
+                                            | "toml"
+                                            | "json"
+                                            | "yaml"
+                                            | "yml"
+                                            | "js"
+                                            | "ts"
+                                            | "tsx"
+                                            | "jsx"
+                                            | "py"
+                                            | "sh"
+                                            | "c"
+                                            | "h"
+                                            | "cpp"
+                                            | "go"
+                                            | "pdf"
+                                            | "doc"
+                                            | "docx"
+                                            | "csv"
+                                            | "log"
+                                    )
+                                });
+                                let asset = if is_text {
+                                    GlimmerAssets::FILE_TEXT
+                                } else {
+                                    GlimmerAssets::FILE
+                                };
+                                (asset, Theme::ICON_FILE_BG, "File", None)
                             }
                             ItemIcon::Command("cmd:settings") => {
-                                ("S", Theme::ICON_SETTINGS_BG, "Command")
+                                (GlimmerAssets::SETTINGS, Theme::ICON_SETTINGS_BG, "Command", None)
                             }
                             ItemIcon::Command("cmd:quit") => {
-                                ("Q", Theme::ICON_QUIT_BG, "Command")
+                                (GlimmerAssets::QUIT, Theme::ICON_QUIT_BG, "Command", None)
                             }
-                            ItemIcon::Command(_) => ("R", Theme::ICON_CMD_BG, "Command"),
+                            ItemIcon::Command("cmd:reindex") => {
+                                (GlimmerAssets::REFRESH, Theme::ICON_CMD_BG, "Command", None)
+                            }
+                            ItemIcon::Command(_) => {
+                                (GlimmerAssets::REFRESH, Theme::ICON_CMD_BG, "Command", None)
+                            }
+                            ItemIcon::App { icon_path, .. } => {
+                                (GlimmerAssets::APP, Theme::ICON_APP_BG, "App", icon_path.clone())
+                            }
                         };
                         let action_to_run = item.primary_action().cloned();
                         let view_row = view.clone();
+                        let icon_el = if let Some(path) = app_icon_path {
+                            div()
+                                .flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .justify_center()
+                                .w(px(20.0))
+                                .h(px(20.0))
+                                .rounded(px(4.0))
+                                .overflow_hidden()
+                                .child(img(path).w(px(20.0)).h(px(20.0)))
+                        } else {
+                            div()
+                                .flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .justify_center()
+                                .w(px(20.0))
+                                .h(px(20.0))
+                                .rounded(px(5.0))
+                                .bg(rgb(icon_bg))
+                                .child(
+                                    svg()
+                                        .path(icon_svg)
+                                        .w(px(14.0))
+                                        .h(px(14.0))
+                                        .text_color(rgb(Theme::TEXT_PRIMARY)),
+                                )
+                        };
 
                         div()
                             .id(ix)
@@ -870,20 +965,7 @@ impl GlimmerRoot {
                                     .min_w_0()
                                     .flex_1()
                                     .overflow_hidden()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_shrink_0()
-                                            .items_center()
-                                            .justify_center()
-                                            .w(px(20.0))
-                                            .h(px(20.0))
-                                            .rounded(px(5.0))
-                                            .bg(rgb(icon_bg))
-                                            .text_size(px(10.5))
-                                            .text_color(rgb(Theme::TEXT_PRIMARY))
-                                            .child(icon_glyph),
-                                    )
+                                    .child(icon_el)
                                     .child(
                                         div()
                                             .flex()

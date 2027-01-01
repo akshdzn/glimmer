@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 dirs.workspace = true
+glimmer-apps = { path = "../glimmer-apps" }
 glimmer-core = { path = "../glimmer-core" }
 glimmer-files = { path = "../glimmer-files" }
 gpui = "0.3.0"

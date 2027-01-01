@@ -22,6 +22,7 @@ impl Theme {
     pub const ICON_QUIT_BG: u32 = 0xd9534f;
     pub const ICON_DIR_BG: u32 = 0x3f8f8b;
     pub const ICON_FILE_BG: u32 = 0x3a3a40;
+    pub const ICON_APP_BG: u32 = 0xe07a3d;
 
     pub const WINDOW_WIDTH: f32 = 660.0;
     pub const WINDOW_HEIGHT: f32 = 420.0;

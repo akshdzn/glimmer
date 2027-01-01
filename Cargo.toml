@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/glimmer-core",
     "crates/glimmer-files",
+    "crates/glimmer-apps",
     "crates/glimmer-app",
 ]
 
