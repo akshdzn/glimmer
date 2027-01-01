@@ -13,6 +13,7 @@ pub struct Config {
     pub show_hidden: bool,
     pub max_results: usize,
     pub start_in_tray: bool,
+    pub blur: bool,
 }
 
 impl Default for Config {
@@ -31,6 +32,7 @@ impl Default for Config {
             show_hidden: false,
             max_results: 50,
             start_in_tray: true,
+            blur: false,
         }
     }
 }
@@ -75,5 +77,6 @@ mod tests {
         assert_eq!(decoded.max_results, 50);
         assert!(decoded.start_in_tray);
         assert!(!decoded.show_hidden);
+        assert!(!decoded.blur);
     }
 }

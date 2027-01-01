@@ -93,18 +93,6 @@ impl PortalHotkeyBackend {
                         }
                     };
 
-                    let mut active_hotkey = initial;
-                    let already_bound = fetch_existing_shortcut(&proxy, &session, &event_tx).await;
-                    if !already_bound {
-                        if let Some(hk) = active_hotkey.as_ref() {
-                            bind_shortcut(&proxy, &session, hk, &event_tx).await;
-                        } else {
-                            let _ = event_tx.send(AppEvent::PortalStatus(
-                                "No launch hotkey configured".into(),
-                            ));
-                        }
-                    }
-
                     let mut activated = match proxy.receive_activated().await {
                         Ok(s) => s,
                         Err(err) => {
@@ -114,6 +102,26 @@ impl PortalHotkeyBackend {
                     };
 
                     let mut changed = proxy.receive_shortcuts_changed().await.ok();
+
+                    let mut active_hotkey = initial;
+                    let already_bound = fetch_existing_shortcut(&proxy, &session, &event_tx).await;
+                    let is_kde = std::env::var("XDG_CURRENT_DESKTOP")
+                        .map(|d| d.to_ascii_uppercase().contains("KDE"))
+                        .unwrap_or(false);
+                    if !already_bound {
+                        if let Some(hk) = active_hotkey.as_ref() {
+                            bind_shortcut(&proxy, &session, Some(hk), &event_tx).await;
+                        } else {
+                            let _ = event_tx.send(AppEvent::PortalStatus(
+                                "No launch hotkey configured".into(),
+                            ));
+                        }
+                    } else if is_kde {
+                        // xdg-desktop-portal-kde persists shortcuts across sessions so
+                        // ListShortcuts succeeds, but it does not deliver Activated signals
+                        // until BindShortcuts is called on the new session.
+                        bind_shortcut(&proxy, &session, None, &event_tx).await;
+                    }
 
                     loop {
                         tokio::select! {
@@ -129,7 +137,7 @@ impl PortalHotkeyBackend {
                                     }
                                     PortalCmd::Rebind(Some(hk)) => {
                                         active_hotkey = Some(hk.clone());
-                                        bind_shortcut(&proxy, &session, &hk, &event_tx).await;
+                                        bind_shortcut(&proxy, &session, Some(&hk), &event_tx).await;
                                     }
                                     PortalCmd::Rebind(None) => {
                                         active_hotkey = None;
@@ -221,7 +229,7 @@ async fn configure_shortcuts(
         Err(err) => {
             warn!("ConfigureShortcuts failed ({err}); falling back to bind_shortcuts");
             let hk = active_hotkey.cloned().unwrap_or_default();
-            bind_shortcut(proxy, session, &hk, event_tx).await;
+            bind_shortcut(proxy, session, Some(&hk), event_tx).await;
         }
     }
 }
@@ -229,12 +237,12 @@ async fn configure_shortcuts(
 async fn bind_shortcut(
     proxy: &GlobalShortcuts<'_>,
     session: &ashpd::desktop::Session<'_, GlobalShortcuts<'_>>,
-    hotkey: &Hotkey,
+    hotkey: Option<&Hotkey>,
     event_tx: &Sender<AppEvent>,
 ) {
-    let trigger = hotkey.to_xdg_trigger();
+    let trigger = hotkey.map(|hk| hk.to_xdg_trigger());
     let shortcut = NewShortcut::new(SHORTCUT_ID, "Toggle Glimmer launcher")
-        .preferred_trigger(Some(trigger.as_str()));
+        .preferred_trigger(trigger.as_deref());
 
     match proxy.bind_shortcuts(session, &[shortcut], None).await {
         Ok(req) => match req.response() {

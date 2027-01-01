@@ -246,14 +246,20 @@ fn open_or_focus_window(
         (st.os_shortcut_label.clone(), st.status_message.clone())
     };
 
-    // Always open at full max height with a transparent window background so Mutter
-    // centers the expanded palette perfectly while the inner card grows downward
-    // from the exact top position.
+    let latest_config = Config::load();
+    // Always open at full height so the compositor centers the expanded palette.
+    // In blur mode, GlimmerRoot shrinks the window height to match the card after
+    // the initial frame so the top edge stays anchored in the Raycast position.
     let bounds = Bounds::centered(
         None,
         size(px(Theme::WINDOW_WIDTH), px(Theme::WINDOW_HEIGHT)),
         cx,
     );
+    let window_background = if latest_config.blur {
+        WindowBackgroundAppearance::Blurred
+    } else {
+        WindowBackgroundAppearance::Transparent
+    };
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
@@ -262,14 +268,15 @@ fn open_or_focus_window(
             ..Default::default()
         }),
         window_decorations: Some(WindowDecorations::Client),
-        window_background: WindowBackgroundAppearance::Transparent,
+        window_background,
         is_resizable: false,
         focus: true,
         show: true,
         ..Default::default()
     };
 
-    let config_c = config.clone();
+    let config_c = latest_config;
+    let _ = config;
     let registry_c = Arc::clone(registry);
     let apps_c = Arc::clone(apps_provider);
     let files_c = Arc::clone(files_provider);

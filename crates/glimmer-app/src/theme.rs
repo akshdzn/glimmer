@@ -4,12 +4,18 @@ pub struct Theme;
 impl Theme {
     // Surfaces
     pub const BG_WINDOW: u32 = 0x1a1a1c;
+    pub const BG_WINDOW_BLUR: u32 = 0x1a1a1cb8;
     pub const BG_ROW_SELECTED: u32 = 0x2e2e32;
+    pub const BG_ROW_SELECTED_BLUR: u32 = 0xffffff18;
     pub const BG_FOOTER_PILL: u32 = 0x222225;
+    pub const BG_FOOTER_PILL_BLUR: u32 = 0xffffff12;
     pub const BG_KEYCAP: u32 = 0x2c2c30;
+    pub const BG_KEYCAP_BLUR: u32 = 0xffffff18;
 
     // Hairline strictly for tiny keycaps / floating footer pill
     pub const BORDER_KEYCAP: u32 = 0x3a3a40;
+    pub const BORDER_KEYCAP_BLUR: u32 = 0xffffff22;
+    pub const BORDER_BLUR: u32 = 0xffffff1f;
 
     // Typography
     pub const TEXT_PRIMARY: u32 = 0xf0f0f2;
