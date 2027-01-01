@@ -14,8 +14,8 @@ dirs.workspace = true
 glimmer-apps = { path = "../glimmer-apps" }
 glimmer-core = { path = "../glimmer-core" }
 glimmer-files = { path = "../glimmer-files" }
-gpui = "0.3.0"
-gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
+gpui = { git = "https://github.com/sonorahq/gpui", rev = "0ef8f468ba56c1127f1a020a8aeda8d9bd6f3d88" }
+gpui_platform = { git = "https://github.com/sonorahq/gpui", rev = "0ef8f468ba56c1127f1a020a8aeda8d9bd6f3d88", features = ["font-kit", "wayland", "x11"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

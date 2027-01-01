@@ -867,14 +867,9 @@ impl GlimmerRoot {
             .child("Settings")
             .child(keycap("⇥", self.config.blur));
 
-        let (scroll_y, max_scroll_y, viewport_h) = {
+        let (scroll_y, max_scroll_y) = {
             let base = &self.launcher_scroll.0.borrow().base_handle;
-            let vh = f32::from(base.bounds().size.height);
-            (
-                f32::from(base.offset().y),
-                f32::from(base.max_offset().y),
-                if vh > 1.0 { vh } else { 296.0 },
-            )
+            (f32::from(base.offset().y), f32::from(base.max_offset().y))
         };
         let remaining_scroll = (max_scroll_y + scroll_y).max(0.0);
         let fade_strength = if max_scroll_y <= 1.0 {
@@ -883,20 +878,7 @@ impl GlimmerRoot {
             let rt = (remaining_scroll / 40.0).clamp(0.0, 1.0);
             rt * rt * (3.0 - 2.0 * rt)
         };
-        const BOTTOM_FADE_ZONE: f32 = 84.0;
-        let row_opacity_for_center = move |center_y: f32| -> f32 {
-            if fade_strength <= 0.005 {
-                return 1.0;
-            }
-            let dist_from_bottom = viewport_h - center_y;
-            if dist_from_bottom >= BOTTOM_FADE_ZONE {
-                return 1.0;
-            }
-            let t = (dist_from_bottom / BOTTOM_FADE_ZONE).clamp(0.0, 1.0);
-            let eased = t * t * (3.0 - 2.0 * t);
-            let target_alpha = 0.06 + 0.94 * eased;
-            1.0 - fade_strength * (1.0 - target_alpha)
-        };
+        let fade_bottom = 48.0 * fade_strength;
 
         let list = uniform_list("glimmer-results", count, {
             let results = self.results.clone();
@@ -906,9 +888,6 @@ impl GlimmerRoot {
                     .map(|ix| {
                         let item = &results[ix];
                         let is_selected = ix == selected_index;
-                        let row_alpha = row_opacity_for_center(
-                            (ix as f32 + 0.5) * LAUNCHER_ROW_HEIGHT + scroll_y,
-                        );
                         let (icon_svg, icon_bg, kind_label, app_icon_path) = match &item.icon {
                             ItemIcon::File { is_dir: true, .. } => {
                                 (GlimmerAssets::FOLDER, Theme::ICON_DIR_BG, "Folder", None)
@@ -978,7 +957,8 @@ impl GlimmerRoot {
                                 .justify_center()
                                 .w(px(20.0))
                                 .h(px(20.0))
-                                .rounded(px(4.0))
+                                .rounded(px(5.0))
+                                .squircle()
                                 .overflow_hidden()
                                 .child(img(path).w(px(20.0)).h(px(20.0)))
                         } else {
@@ -990,6 +970,7 @@ impl GlimmerRoot {
                                 .w(px(20.0))
                                 .h(px(20.0))
                                 .rounded(px(5.0))
+                                .squircle()
                                 .bg(rgb(icon_bg))
                                 .child(
                                     svg()
@@ -1009,7 +990,7 @@ impl GlimmerRoot {
                             .h(px(LAUNCHER_ROW_HEIGHT))
                             .px(px(10.0))
                             .rounded(px(8.0))
-                            .opacity(row_alpha)
+                            .squircle()
                             .cursor_pointer()
                             .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                                 if let Some(act) = action_to_run.clone() {
@@ -1144,7 +1125,6 @@ impl GlimmerRoot {
 
         if show_results {
             let pill_top = self.highlight_y + scroll_y;
-            let pill_alpha = row_opacity_for_center(pill_top + LAUNCHER_ROW_HEIGHT * 0.5);
 
             // Section label
             root_col = root_col
@@ -1157,7 +1137,7 @@ impl GlimmerRoot {
                         .text_color(rgb(Theme::TEXT_SECONDARY))
                         .child("Results"),
                 )
-                // Results list (relative viewport with smooth sliding highlight pill)
+                // Results list (relative viewport with smooth sliding highlight pill and native alpha fade)
                 .child({
                     let mut container = div()
                         .relative()
@@ -1168,6 +1148,10 @@ impl GlimmerRoot {
                         .px(px(8.0))
                         .pb(px(6.0))
                         .overflow_hidden();
+
+                    if count > 0 && fade_bottom > 0.5 {
+                        container = container.fade_edges(px(0.0), px(fade_bottom));
+                    }
 
                     let row_selected_bg = if self.config.blur {
                         rgba(Theme::BG_ROW_SELECTED_BLUR)
@@ -1183,7 +1167,7 @@ impl GlimmerRoot {
                                 .right(px(8.0))
                                 .h(px(LAUNCHER_ROW_HEIGHT))
                                 .rounded(px(8.0))
-                                .opacity(pill_alpha)
+                                .squircle()
                                 .bg(row_selected_bg),
                         );
                     }
@@ -1441,6 +1425,7 @@ impl GlimmerRoot {
                             .px(px(6.0))
                             .py(px(2.0))
                             .rounded(px(4.0))
+                            .squircle()
                             .bg(if self.config.blur {
                                 rgba(Theme::BG_KEYCAP_BLUR)
                             } else {
@@ -1507,6 +1492,7 @@ impl GlimmerRoot {
                             .right(px(SETTINGS_PAD_TOP))
                             .h(px(SETTINGS_ROW_HEIGHT))
                             .rounded(px(8.0))
+                            .squircle()
                             .bg(if self.config.blur {
                                 rgba(Theme::BG_ROW_SELECTED_BLUR)
                             } else {
@@ -1577,6 +1563,7 @@ fn keycap(label: &'static str, blur: bool) -> impl IntoElement {
         .h(px(18.0))
         .px(px(4.0))
         .rounded(px(4.0))
+        .squircle()
         .bg(if blur {
             rgba(Theme::BG_KEYCAP_BLUR)
         } else {
@@ -1626,6 +1613,7 @@ impl Render for GlimmerRoot {
                 rgb(Theme::BG_WINDOW)
             })
             .rounded(px(16.0))
+            .squircle()
             .overflow_hidden()
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
