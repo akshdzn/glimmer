@@ -8,14 +8,22 @@ pub struct Palette {
     pub bg_window_blur: u32,
     pub bg_row_selected: u32,
     pub bg_row_selected_blur: u32,
-    pub bg_footer_pill: u32,
-    pub bg_footer_pill_blur: u32,
     pub bg_keycap: u32,
     pub bg_keycap_blur: u32,
 
     pub border_keycap: u32,
     pub border_keycap_blur: u32,
     pub border_blur: u32,
+
+    pub glass_pill_bg_top: u32,
+    pub glass_pill_bg_bottom: u32,
+    pub glass_pill_bg_top_blur: u32,
+    pub glass_pill_bg_bottom_blur: u32,
+    pub glass_pill_rim_a: u32,
+    pub glass_pill_rim_a_blur: u32,
+    pub glass_pill_rim_b: u32,
+    pub glass_pill_rim_b_blur: u32,
+    pub glass_pill_shadow: u32,
 
     pub text_primary: u32,
     pub text_secondary: u32,
@@ -30,13 +38,20 @@ impl Palette {
             bg_window_blur: 0x1a1a1cb8,
             bg_row_selected: 0x2e2e32,
             bg_row_selected_blur: 0xffffff18,
-            bg_footer_pill: 0x222225,
-            bg_footer_pill_blur: 0xffffff12,
             bg_keycap: 0x2c2c30,
             bg_keycap_blur: 0xffffff18,
             border_keycap: 0x3a3a40,
             border_keycap_blur: 0xffffff22,
             border_blur: 0xffffff1f,
+            glass_pill_bg_top: 0x222225ff,
+            glass_pill_bg_bottom: 0x2a2a2eff,
+            glass_pill_bg_top_blur: 0xffffff00,
+            glass_pill_bg_bottom_blur: 0xffffff14,
+            glass_pill_rim_a: 0xffffff17,
+            glass_pill_rim_a_blur: 0xffffff45,
+            glass_pill_rim_b: 0xffffff1f,
+            glass_pill_rim_b_blur: 0xffffff56,
+            glass_pill_shadow: 0x00000040,
             text_primary: 0xf0f0f2,
             text_secondary: 0x8e8e93,
             text_muted: 0x636369,
@@ -50,18 +65,43 @@ impl Palette {
             bg_window_blur: 0xf5f5f7c4,
             bg_row_selected: 0xe5e5ea,
             bg_row_selected_blur: 0x00000010,
-            bg_footer_pill: 0xebebef,
-            bg_footer_pill_blur: 0x0000000d,
             bg_keycap: 0xe2e2e7,
             bg_keycap_blur: 0x00000010,
             border_keycap: 0xd1d1d6,
             border_keycap_blur: 0x00000018,
             border_blur: 0x0000001a,
+            glass_pill_bg_top: 0xf4f4f7ff,
+            glass_pill_bg_bottom: 0xe6e6ebff,
+            glass_pill_bg_top_blur: 0xffffff1a,
+            glass_pill_bg_bottom_blur: 0xffffff4d,
+            glass_pill_rim_a: 0x00000011,
+            glass_pill_rim_a_blur: 0x00000014,
+            glass_pill_rim_b: 0xffffff80,
+            glass_pill_rim_b_blur: 0xffffff66,
+            glass_pill_shadow: 0x00000022,
             text_primary: 0x1c1c1e,
             text_secondary: 0x636366,
             text_muted: 0x8e8e93,
         }
     }
+}
+
+/// Linearly interpolate two `0xRRGGBBAA` colors by `t` in `[0.0, 1.0]`.
+pub fn lerp_rgba(from: u32, to: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    let ch = |shift: u32| -> u32 {
+        let a = ((from >> shift) & 0xff) as f32;
+        let b = ((to >> shift) & 0xff) as f32;
+        (a * inv + b * t).round().clamp(0.0, 255.0) as u32
+    };
+    (ch(24) << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0)
+}
+
+/// Linearly interpolate an opaque `0xRRGGBB` color to a `0xRRGGBBAA` color by `t` in `[0.0, 1.0]`.
+#[inline]
+pub fn lerp_rgb_to_rgba(from_rgb: u32, to_rgba: u32, t: f32) -> u32 {
+    lerp_rgba((from_rgb << 8) | 0xff, to_rgba, t)
 }
 
 pub struct Theme;

@@ -52,7 +52,7 @@ cargo test -p glimmer-core -p glimmer-apps -p glimmer-files
 | `↵` | Launch app, open file, or run command |
 | `Ctrl + ↵` | Reveal file in file manager |
 | `Ctrl + Y` | Copy file path |
-| `Ctrl + ,` / `Tab` | Open Settings pane |
+| `Ctrl + ,` | Open Settings pane |
 | `Esc` | Cancel recording / go back / hide to tray |
 
 Configuration is stored at `~/.config/glimmer/config.toml`.

@@ -1,6 +1,6 @@
 use crate::assets::GlimmerAssets;
 use crate::hotkey::HotkeyManager;
-use crate::theme::{Palette, Theme};
+use crate::theme::{Palette, Theme, lerp_rgb_to_rgba, lerp_rgba};
 use glimmer_apps::AppSearchProvider;
 use glimmer_apps::actions::launch_app;
 use glimmer_core::{
@@ -10,10 +10,11 @@ use glimmer_core::{
 use glimmer_files::FileSearchProvider;
 use glimmer_files::actions::{open_path, reveal_in_file_manager};
 use gpui::{
-    App, ClipboardItem, Context, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, ScrollHandle, ScrollStrategy, SharedString,
-    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window,
-    WindowBackgroundAppearance, div, img, px, rgb, rgba, size, svg, uniform_list,
+    App, BoxShadow, ClipboardItem, Context, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, PathBuilder, Render, ScrollHandle, ScrollStrategy,
+    SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window,
+    WindowBackgroundAppearance, canvas, div, img, linear_color_stop, linear_gradient, point, px,
+    rgb, rgba, size, svg, uniform_list,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,9 +25,16 @@ const LAUNCHER_ROW_HEIGHT: f32 = 36.0;
 const SETTINGS_ROW_HEIGHT: f32 = 44.0;
 const SETTINGS_ROW_GAP: f32 = 3.0;
 const SETTINGS_PAD_TOP: f32 = 6.0;
+const ACTIONS_MENU_ROW_HEIGHT: f32 = 30.0;
+const ACTIONS_MENU_ROW_GAP: f32 = 2.0;
+const ACTIONS_MENU_PAD: f32 = 5.0;
 
 fn settings_row_top(ix: usize) -> f32 {
     SETTINGS_PAD_TOP + ix as f32 * (SETTINGS_ROW_HEIGHT + SETTINGS_ROW_GAP)
+}
+
+fn actions_menu_row_top(ix: usize) -> f32 {
+    ACTIONS_MENU_PAD + ix as f32 * (ACTIONS_MENU_ROW_HEIGHT + ACTIONS_MENU_ROW_GAP)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,12 +106,18 @@ pub struct GlimmerRoot {
     launcher_scroll: UniformListScrollHandle,
     highlight_y: f32,
     highlight_anim_gen: usize,
-    settings_button_focused: bool,
+    actions_menu_open: bool,
+    actions_menu_index: usize,
+    actions_menu_highlight_y: f32,
+    actions_menu_highlight_anim_gen: usize,
 
     // Window height animation
     window_height: f32,
     resize_anim_gen: usize,
     blur_frames_rendered: u8,
+    blur_t: f32,
+    blur_anim_gen: usize,
+    blur_appearance_active: bool,
 
     // Settings state
     settings_index: usize,
@@ -130,6 +144,7 @@ impl GlimmerRoot {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
+        let initial_blur = config.blur;
         let mut this = Self {
             pane: initial_pane,
             focus_handle,
@@ -144,7 +159,10 @@ impl GlimmerRoot {
             launcher_scroll: UniformListScrollHandle::new(),
             highlight_y: 0.0,
             highlight_anim_gen: 0,
-            settings_button_focused: false,
+            actions_menu_open: false,
+            actions_menu_index: 0,
+            actions_menu_highlight_y: ACTIONS_MENU_PAD,
+            actions_menu_highlight_anim_gen: 0,
             // Window height animation
             window_height: if initial_pane == ActivePane::Launcher {
                 Theme::SEARCH_BAR_HEIGHT
@@ -153,6 +171,9 @@ impl GlimmerRoot {
             },
             resize_anim_gen: 0,
             blur_frames_rendered: 0,
+            blur_t: if initial_blur { 1.0 } else { 0.0 },
+            blur_anim_gen: 0,
+            blur_appearance_active: initial_blur,
 
             // Settings state
             settings_index: 0,
@@ -173,7 +194,8 @@ impl GlimmerRoot {
         self.pane = pane;
         self.recording_hotkey = false;
         self.adding_root = false;
-        self.settings_button_focused = false;
+        self.actions_menu_open = false;
+        self.actions_menu_index = 0;
         self.hotkey_manager.set_paused(false);
         if pane == ActivePane::Launcher {
             self.refresh_results();
@@ -309,9 +331,104 @@ impl GlimmerRoot {
         .detach();
     }
 
+    fn animate_blur(&mut self, cx: &mut Context<Self>) {
+        let target = if self.config.blur { 1.0 } else { 0.0 };
+        if (target - self.blur_t).abs() < 0.005 {
+            self.blur_t = target;
+            self.blur_anim_gen = self.blur_anim_gen.wrapping_add(1);
+            cx.notify();
+            return;
+        }
+
+        self.blur_anim_gen = self.blur_anim_gen.wrapping_add(1);
+        let my_gen = self.blur_anim_gen;
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(8))
+                    .await;
+
+                let keep_going = this
+                    .update(cx, |root, cx| {
+                        if root.blur_anim_gen != my_gen {
+                            return false;
+                        }
+                        let target = if root.config.blur { 1.0 } else { 0.0 };
+                        let diff = target - root.blur_t;
+                        if diff.abs() < 0.005 {
+                            root.blur_t = target;
+                            cx.notify();
+                            return false;
+                        }
+                        root.blur_t += diff * 0.22;
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn snap_launcher_highlight(&mut self) {
         self.highlight_y = self.selected_index as f32 * LAUNCHER_ROW_HEIGHT;
         self.highlight_anim_gen = self.highlight_anim_gen.wrapping_add(1);
+    }
+
+    fn snap_actions_menu_highlight(&mut self) {
+        self.actions_menu_highlight_y = actions_menu_row_top(self.actions_menu_index);
+        self.actions_menu_highlight_anim_gen =
+            self.actions_menu_highlight_anim_gen.wrapping_add(1);
+    }
+
+    fn animate_actions_menu_highlight(&mut self, cx: &mut Context<Self>) {
+        let target_y = actions_menu_row_top(self.actions_menu_index);
+        if (target_y - self.actions_menu_highlight_y).abs() < 0.35 {
+            self.actions_menu_highlight_y = target_y;
+            self.actions_menu_highlight_anim_gen =
+                self.actions_menu_highlight_anim_gen.wrapping_add(1);
+            return;
+        }
+
+        self.actions_menu_highlight_anim_gen =
+            self.actions_menu_highlight_anim_gen.wrapping_add(1);
+        let my_gen = self.actions_menu_highlight_anim_gen;
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(8))
+                    .await;
+
+                let keep_going = this
+                    .update(cx, |root, cx| {
+                        if root.actions_menu_highlight_anim_gen != my_gen {
+                            return false;
+                        }
+                        let target = actions_menu_row_top(root.actions_menu_index);
+                        let diff = target - root.actions_menu_highlight_y;
+                        if diff.abs() < 0.35 {
+                            root.actions_menu_highlight_y = target;
+                            cx.notify();
+                            return false;
+                        }
+                        root.actions_menu_highlight_y += diff * 0.28;
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn animate_settings_highlight(&mut self, cx: &mut Context<Self>) {
@@ -456,16 +573,82 @@ impl GlimmerRoot {
             return;
         }
 
+        if mods.control && key == "k" {
+            let has_actions = self
+                .results
+                .get(self.selected_index)
+                .is_some_and(|i| !i.actions.is_empty());
+            if self.actions_menu_open {
+                self.actions_menu_open = false;
+                self.actions_menu_index = 0;
+            } else if has_actions {
+                self.actions_menu_open = true;
+                self.actions_menu_index = 0;
+                self.snap_actions_menu_highlight();
+            }
+            cx.notify();
+            return;
+        }
+
+        if self.actions_menu_open {
+            let action_count = self
+                .results
+                .get(self.selected_index)
+                .map_or(0, |i| i.actions.len());
+            if action_count == 0 {
+                self.actions_menu_open = false;
+                self.actions_menu_index = 0;
+            } else {
+                match key {
+                    "escape" => {
+                        self.actions_menu_open = false;
+                        self.actions_menu_index = 0;
+                        cx.notify();
+                        return;
+                    }
+                    "up" => {
+                        self.actions_menu_index = if self.actions_menu_index == 0 {
+                            action_count - 1
+                        } else {
+                            self.actions_menu_index - 1
+                        };
+                        self.animate_actions_menu_highlight(cx);
+                        cx.notify();
+                        return;
+                    }
+                    "down" | "tab" => {
+                        self.actions_menu_index = (self.actions_menu_index + 1) % action_count;
+                        self.animate_actions_menu_highlight(cx);
+                        cx.notify();
+                        return;
+                    }
+                    "enter" => {
+                        let action = self
+                            .results
+                            .get(self.selected_index)
+                            .and_then(|i| i.actions.get(self.actions_menu_index))
+                            .cloned();
+                        self.actions_menu_open = false;
+                        self.actions_menu_index = 0;
+                        if let Some(act) = action {
+                            self.execute_action(act, window, cx);
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    _ => {
+                        self.actions_menu_open = false;
+                        self.actions_menu_index = 0;
+                    }
+                }
+            }
+        }
+
         match key {
             "escape" => {
                 window.remove_window();
             }
-            "tab" => {
-                self.settings_button_focused = !self.settings_button_focused;
-                cx.notify();
-            }
             "up" => {
-                self.settings_button_focused = false;
                 if !self.results.is_empty() {
                     if self.selected_index == 0 {
                         self.selected_index = self.results.len() - 1;
@@ -479,7 +662,6 @@ impl GlimmerRoot {
                 }
             }
             "down" => {
-                self.settings_button_focused = false;
                 if !self.results.is_empty() {
                     self.selected_index = (self.selected_index + 1) % self.results.len();
                     self.launcher_scroll
@@ -489,10 +671,6 @@ impl GlimmerRoot {
                 }
             }
             "enter" => {
-                if self.settings_button_focused {
-                    self.set_pane(ActivePane::Settings, window, cx);
-                    return;
-                }
                 if let Some(item) = self.results.get(self.selected_index).cloned() {
                     let action = if mods.control {
                         item.actions
@@ -520,7 +698,6 @@ impl GlimmerRoot {
                 }
             }
             "backspace" => {
-                self.settings_button_focused = false;
                 if mods.control {
                     self.query.clear();
                 } else {
@@ -537,7 +714,6 @@ impl GlimmerRoot {
                 if !mods.control && !mods.alt && !mods.platform {
                     if let Some(ch) = event.keystroke.key_char.as_deref() {
                         if !ch.is_empty() && !ch.chars().any(|c| c.is_control()) {
-                            self.settings_button_focused = false;
                             self.query.push_str(ch);
                             self.selected_index = 0;
                             self.snap_launcher_highlight();
@@ -547,7 +723,6 @@ impl GlimmerRoot {
                             cx.notify();
                         }
                     } else if key.len() == 1 {
-                        self.settings_button_focused = false;
                         self.query.push_str(key);
                         self.selected_index = 0;
                         self.snap_launcher_highlight();
@@ -788,11 +963,11 @@ impl GlimmerRoot {
             }
             SettingsRow::Blur => {
                 self.config.blur = !self.config.blur;
-                window.set_background_appearance(if self.config.blur {
-                    WindowBackgroundAppearance::Blurred
-                } else {
-                    WindowBackgroundAppearance::Transparent
-                });
+                if self.config.blur {
+                    window.set_background_appearance(WindowBackgroundAppearance::Blurred);
+                    self.blur_appearance_active = true;
+                }
+                self.animate_blur(cx);
                 let target_h = if self.config.blur {
                     self.window_height.clamp(Theme::SEARCH_BAR_HEIGHT, Theme::WINDOW_HEIGHT)
                 } else {
@@ -860,36 +1035,6 @@ impl GlimmerRoot {
                         .rounded(px(1.0)),
                 )
         };
-
-        let settings_btn = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .px(px(6.0))
-            .py(px(3.0))
-            .rounded(px(6.0))
-            .bg(if self.settings_button_focused {
-                rgb(palette.bg_row_selected)
-            } else {
-                rgba(0x00000000)
-            })
-            .text_size(px(12.0))
-            .text_color(if self.settings_button_focused {
-                rgb(palette.text_primary)
-            } else {
-                rgb(palette.text_secondary)
-            })
-            .cursor_pointer()
-            .on_mouse_down(gpui::MouseButton::Left, {
-                let view = view.clone();
-                move |_, window, cx| {
-                    view.update(cx, |this, cx| {
-                        this.set_pane(ActivePane::Settings, window, cx);
-                    });
-                }
-            })
-            .child("Settings")
-            .child(keycap("⇥", self.config.blur, palette));
 
         let (scroll_y, max_scroll_y) = {
             let base = &self.launcher_scroll.0.borrow().base_handle;
@@ -1099,12 +1244,17 @@ impl GlimmerRoot {
 
         let footer_view_eq = view.clone();
         let footer_view_open = view.clone();
-        let footer_view_settings = view.clone();
-        let selected_action = self
+        let footer_view_actions = view.clone();
+        let footer_view_backdrop = view.clone();
+        let selected_actions: Vec<Action> = self
             .results
             .get(self.selected_index)
-            .and_then(|i| i.primary_action())
-            .cloned();
+            .map(|i| i.actions.clone())
+            .unwrap_or_default();
+        let selected_action = selected_actions.first().cloned();
+        let has_actions = !selected_actions.is_empty();
+        let actions_menu_open = self.actions_menu_open && has_actions;
+        let actions_menu_index = self.actions_menu_index;
 
         let show_results = !self.query.trim().is_empty();
 
@@ -1135,8 +1285,7 @@ impl GlimmerRoot {
                                     .child("◆"),
                             )
                             .child(query_display),
-                    )
-                    .child(settings_btn),
+                    ),
             );
 
         if show_results {
@@ -1169,12 +1318,12 @@ impl GlimmerRoot {
                         container = container.fade_edges(px(0.0), px(fade_bottom));
                     }
 
-                    let row_selected_bg = if self.config.blur {
-                        rgba(palette.bg_row_selected_blur)
-                    } else {
-                        rgb(palette.bg_row_selected)
-                    };
-                    if count > 0 && !self.settings_button_focused {
+                    let row_selected_bg = rgba(lerp_rgb_to_rgba(
+                        palette.bg_row_selected,
+                        palette.bg_row_selected_blur,
+                        self.blur_t,
+                    ));
+                    if count > 0 {
                         container = container.child(
                             div()
                                 .absolute()
@@ -1191,39 +1340,31 @@ impl GlimmerRoot {
                     container.child(body)
                 });
 
-            // Raycast-style bottom bar with floating action pill
+            // Raycast-style bottom bar with floating liquid-glass action pill
             root_col = root_col.child(
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .justify_between()
-                        .px(px(12.0))
-                        .h(px(42.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_between()
+                    .px(px(10.0))
+                    .pt(px(6.0))
+                    .pb(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                glass_pill(
+                                    self.blur_t,
+                                    palette,
                                     div()
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .w(px(26.0))
-                                        .h(px(26.0))
-                                        .rounded(px(999.0))
-                                        .bg(if self.config.blur {
-                                            rgba(palette.bg_footer_pill_blur)
-                                        } else {
-                                            rgb(palette.bg_footer_pill)
-                                        })
-                                        .border_1()
-                                        .border_color(if self.config.blur {
-                                            rgba(palette.border_keycap_blur)
-                                        } else {
-                                            rgb(palette.border_keycap)
-                                        })
+                                        .w(px(36.0))
+                                        .h(px(36.0))
                                         .text_size(px(11.0))
                                         .text_color(rgb(palette.text_secondary))
                                         .cursor_pointer()
@@ -1235,31 +1376,23 @@ impl GlimmerRoot {
                                         .child(
                                             svg()
                                                 .path(GlimmerAssets::SETTINGS)
-                                                .w(px(14.0))
-                                                .h(px(14.0))
+                                                .w(px(18.0))
+                                                .h(px(18.0))
                                                 .text_color(rgb(palette.text_secondary)),
                                         ),
                                 ),
-                        )
-                        .child(
+                            ),
+                    )
+                    .child(
+                        glass_pill(
+                            self.blur_t,
+                            palette,
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(px(12.0))
-                                .px(px(12.0))
-                                .h(px(30.0))
-                                .rounded(px(999.0))
-                                .bg(if self.config.blur {
-                                    rgba(palette.bg_footer_pill_blur)
-                                } else {
-                                    rgb(palette.bg_footer_pill)
-                                })
-                                .border_1()
-                                .border_color(if self.config.blur {
-                                    rgba(palette.border_keycap_blur)
-                                } else {
-                                    rgb(palette.border_keycap)
-                                })
+                                .px(px(14.0))
+                                .h(px(36.0))
                                 .child(
                                     div()
                                         .flex()
@@ -1276,7 +1409,7 @@ impl GlimmerRoot {
                                             }
                                         })
                                         .child(primary_label)
-                                        .child(keycap("↵", self.config.blur, palette)),
+                                        .child(keycap("↵", self.blur_t, palette)),
                                 )
                                 .child(
                                     div()
@@ -1284,19 +1417,160 @@ impl GlimmerRoot {
                                         .items_center()
                                         .gap(px(5.0))
                                         .text_size(px(11.5))
-                                        .text_color(rgb(palette.text_secondary))
+                                        .text_color(if actions_menu_open {
+                                            rgb(palette.text_primary)
+                                        } else {
+                                            rgb(palette.text_secondary)
+                                        })
                                         .cursor_pointer()
-                                        .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                                            footer_view_settings.update(cx, |this, cx| {
-                                                this.set_pane(ActivePane::Settings, window, cx);
+                                        .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            footer_view_actions.update(cx, |this, cx| {
+                                                let has = this
+                                                    .results
+                                                    .get(this.selected_index)
+                                                    .is_some_and(|i| !i.actions.is_empty());
+                                                if this.actions_menu_open {
+                                                    this.actions_menu_open = false;
+                                                    this.actions_menu_index = 0;
+                                                } else if has {
+                                                    this.actions_menu_open = true;
+                                                    this.actions_menu_index = 0;
+                                                    this.snap_actions_menu_highlight();
+                                                }
+                                                cx.notify();
                                             });
                                         })
-                                        .child("Settings")
-                                        .child(keycap("Ctrl", self.config.blur, palette))
-                                        .child(keycap(",", self.config.blur, palette)),
+                                        .child("Actions")
+                                        .child(keycap("Ctrl", self.blur_t, palette))
+                                        .child(keycap("K", self.blur_t, palette)),
                                 ),
                         ),
-                );
+                    ),
+            );
+
+            if actions_menu_open {
+                let row_selected_bg = rgba(lerp_rgb_to_rgba(
+                    palette.bg_row_selected,
+                    palette.bg_row_selected_blur,
+                    self.blur_t,
+                ));
+                let menu_bg = rgba(lerp_rgb_to_rgba(
+                    palette.bg_window,
+                    palette.bg_window_blur,
+                    self.blur_t,
+                ));
+                let menu_border = rgba(lerp_rgb_to_rgba(
+                    palette.border_keycap,
+                    palette.border_blur,
+                    self.blur_t,
+                ));
+
+                let mut menu_col = div()
+                    .absolute()
+                    .bottom(px(54.0))
+                    .right(px(10.0))
+                    .min_w(px(210.0))
+                    .p(px(ACTIONS_MENU_PAD))
+                    .rounded(px(12.0))
+                    .squircle()
+                    .bg(menu_bg)
+                    .border_1()
+                    .border_color(menu_border)
+                    .shadow(vec![BoxShadow {
+                        color: rgba(0x00000055).into(),
+                        offset: point(px(0.0), px(4.0)),
+                        blur_radius: px(12.0),
+                        spread_radius: px(0.0),
+                        inset: false,
+                    }])
+                    .flex()
+                    .flex_col()
+                    .gap(px(ACTIONS_MENU_ROW_GAP))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(self.actions_menu_highlight_y))
+                            .left(px(ACTIONS_MENU_PAD))
+                            .right(px(ACTIONS_MENU_PAD))
+                            .h(px(ACTIONS_MENU_ROW_HEIGHT))
+                            .rounded(px(7.0))
+                            .squircle()
+                            .bg(row_selected_bg),
+                    );
+                if self.blur_t > 0.001 {
+                    menu_col = menu_col.backdrop_blur(px(16.0 * self.blur_t));
+                }
+
+                for (ix, action) in selected_actions.iter().enumerate() {
+                    let is_active = ix == actions_menu_index;
+                    let act = action.clone();
+                    let row_view = view.clone();
+                    let shortcuts: &[&'static str] = match action {
+                        Action::OpenPath(_) | Action::LaunchApp { .. } => &["↵"],
+                        Action::RevealInFileManager(_) => &["Ctrl", "↵"],
+                        Action::CopyToClipboard(_) => &["Ctrl", "Y"],
+                        Action::OpenSettings => &["Ctrl", ","],
+                        Action::ReindexFiles | Action::QuitApp => &[],
+                    };
+
+                    let mut shortcut_row = div().flex().items_center().gap(px(4.0));
+                    for s in shortcuts {
+                        shortcut_row = shortcut_row.child(keycap(s, self.blur_t, palette));
+                    }
+
+                    let row = div()
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(16.0))
+                        .px(px(10.0))
+                        .h(px(ACTIONS_MENU_ROW_HEIGHT))
+                        .rounded(px(7.0))
+                        .squircle()
+                        .text_size(px(12.0))
+                        .text_color(if is_active {
+                            rgb(palette.text_primary)
+                        } else {
+                            rgb(palette.text_secondary)
+                        })
+                        .cursor_pointer()
+                        .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            row_view.update(cx, |this, cx| {
+                                this.actions_menu_open = false;
+                                this.actions_menu_index = 0;
+                                this.execute_action(act.clone(), window, cx);
+                                cx.notify();
+                            });
+                        })
+                        .child(action.label())
+                        .child(shortcut_row);
+
+                    menu_col = menu_col.child(row);
+                }
+
+                // Dismiss backdrop behind the menu
+                root_col = root_col
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                footer_view_backdrop.update(cx, |this, cx| {
+                                    this.actions_menu_open = false;
+                                    this.actions_menu_index = 0;
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .child(menu_col);
+            }
         }
 
         root_col
@@ -1447,11 +1721,11 @@ impl GlimmerRoot {
                             .py(px(2.0))
                             .rounded(px(4.0))
                             .squircle()
-                            .bg(if self.config.blur {
-                                rgba(palette.bg_keycap_blur)
-                            } else {
-                                rgb(palette.bg_keycap)
-                            })
+                            .bg(rgba(lerp_rgb_to_rgba(
+                                palette.bg_keycap,
+                                palette.bg_keycap_blur,
+                                self.blur_t,
+                            )))
                             .text_size(px(11.0))
                             .text_color(if focused {
                                 rgb(palette.text_primary)
@@ -1514,11 +1788,11 @@ impl GlimmerRoot {
                             .h(px(SETTINGS_ROW_HEIGHT))
                             .rounded(px(8.0))
                             .squircle()
-                            .bg(if self.config.blur {
-                                rgba(palette.bg_row_selected_blur)
-                            } else {
-                                rgb(palette.bg_row_selected)
-                            }),
+                            .bg(rgba(lerp_rgb_to_rgba(
+                                palette.bg_row_selected,
+                                palette.bg_row_selected_blur,
+                                self.blur_t,
+                            ))),
                     )
                     .child(list_container)
             })
@@ -1529,8 +1803,9 @@ impl GlimmerRoot {
                     .flex_shrink_0()
                     .items_center()
                     .justify_between()
-                    .px(px(12.0))
-                    .h(px(42.0))
+                    .px(px(10.0))
+                    .pt(px(6.0))
+                    .pb(px(10.0))
                     .child(
                         div()
                             .text_size(px(11.5))
@@ -1542,40 +1817,141 @@ impl GlimmerRoot {
                             ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .px(px(10.0))
-                            .h(px(28.0))
-                            .rounded(px(999.0))
-                            .bg(if self.config.blur {
-                                rgba(palette.bg_footer_pill_blur)
-                            } else {
-                                rgb(palette.bg_footer_pill)
-                            })
-                            .border_1()
-                            .border_color(if self.config.blur {
-                                rgba(palette.border_keycap_blur)
-                            } else {
-                                rgb(palette.border_keycap)
-                            })
-                            .text_size(px(11.5))
-                            .text_color(rgb(palette.text_secondary))
-                            .cursor_pointer()
-                            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                                view.update(cx, |this, cx| {
-                                    this.set_pane(ActivePane::Launcher, window, cx);
-                                });
-                            })
-                            .child("Back")
-                            .child(keycap("Esc", self.config.blur, palette)),
+                        glass_pill(
+                            self.blur_t,
+                            palette,
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .px(px(12.0))
+                                .h(px(36.0))
+                                .text_size(px(11.5))
+                                .text_color(rgb(palette.text_secondary))
+                                .cursor_pointer()
+                                .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.set_pane(ActivePane::Launcher, window, cx);
+                                    });
+                                })
+                                .child("Back")
+                                .child(keycap("Esc", self.blur_t, palette)),
+                        ),
                     ),
             )
     }
 }
 
-fn keycap(label: &'static str, blur: bool, palette: Palette) -> impl IntoElement {
+fn paint_specular_rim(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    corner_radius: Option<f32>,
+    blur_t: f32,
+    palette: Palette,
+    window: &mut Window,
+) {
+    let inset = 0.5_f32;
+    let w = (f32::from(bounds.size.width) - inset * 2.0).max(0.0);
+    let h = (f32::from(bounds.size.height) - inset * 2.0).max(0.0);
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let x = f32::from(bounds.origin.x) + inset;
+    let y = f32::from(bounds.origin.y) + inset;
+    let r = corner_radius
+        .unwrap_or_else(|| h * 0.5)
+        .min(w * 0.5)
+        .min(h * 0.5);
+    let radii = point(px(r), px(r));
+
+    let rim_a = lerp_rgba(palette.glass_pill_rim_a, palette.glass_pill_rim_a_blur, blur_t);
+    let rim_b = lerp_rgba(palette.glass_pill_rim_b, palette.glass_pill_rim_b_blur, blur_t);
+    let rim_a_end = rim_a & 0xffffff00;
+    let rim_b_end = rim_b & 0xffffff00;
+
+    let build_outline = || {
+        let mut b = PathBuilder::stroke(px(1.0));
+        b.move_to(point(px(x + r), px(y)));
+        if w - 2.0 * r > 0.01 {
+            b.line_to(point(px(x + w - r), px(y)));
+        }
+        b.arc_to(radii, px(0.0), false, true, point(px(x + w), px(y + r)));
+        if h - 2.0 * r > 0.01 {
+            b.line_to(point(px(x + w), px(y + h - r)));
+        }
+        b.arc_to(radii, px(0.0), false, true, point(px(x + w - r), px(y + h)));
+        if w - 2.0 * r > 0.01 {
+            b.line_to(point(px(x + r), px(y + h)));
+        }
+        b.arc_to(radii, px(0.0), false, true, point(px(x), px(y + h - r)));
+        if h - 2.0 * r > 0.01 {
+            b.line_to(point(px(x), px(y + r)));
+        }
+        b.arc_to(radii, px(0.0), false, true, point(px(x + r), px(y)));
+        b.close();
+        b.build()
+    };
+
+    if let Ok(path) = build_outline() {
+        window.paint_path(
+            path,
+            linear_gradient(
+                8.0,
+                linear_color_stop(rgba(rim_a), 0.0),
+                linear_color_stop(rgba(rim_a_end), 0.42),
+            ),
+        );
+    }
+    if let Ok(path) = build_outline() {
+        window.paint_path(
+            path,
+            linear_gradient(
+                188.0,
+                linear_color_stop(rgba(rim_b), 0.0),
+                linear_color_stop(rgba(rim_b_end), 0.42),
+            ),
+        );
+    }
+}
+
+fn glass_pill(blur_t: f32, palette: Palette, el: gpui::Div) -> gpui::Div {
+    let bg_top = lerp_rgba(
+        palette.glass_pill_bg_top,
+        palette.glass_pill_bg_top_blur,
+        blur_t,
+    );
+    let bg_bottom = lerp_rgba(
+        palette.glass_pill_bg_bottom,
+        palette.glass_pill_bg_bottom_blur,
+        blur_t,
+    );
+
+    el.relative()
+        .rounded(px(999.0))
+        .bg(linear_gradient(
+            180.0,
+            linear_color_stop(rgba(bg_top), 0.0),
+            linear_color_stop(rgba(bg_bottom), 1.0),
+        ))
+        .shadow(vec![BoxShadow {
+            color: rgba(palette.glass_pill_shadow).into(),
+            offset: point(px(0.0), px(2.0)),
+            blur_radius: px(3.4),
+            spread_radius: px(0.0),
+            inset: false,
+        }])
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    paint_specular_rim(bounds, None, blur_t, palette, window);
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+}
+
+fn keycap(label: &'static str, blur_t: f32, palette: Palette) -> impl IntoElement {
     div()
         .flex()
         .items_center()
@@ -1585,17 +1961,17 @@ fn keycap(label: &'static str, blur: bool, palette: Palette) -> impl IntoElement
         .px(px(4.0))
         .rounded(px(4.0))
         .squircle()
-        .bg(if blur {
-            rgba(palette.bg_keycap_blur)
-        } else {
-            rgb(palette.bg_keycap)
-        })
+        .bg(rgba(lerp_rgb_to_rgba(
+            palette.bg_keycap,
+            palette.bg_keycap_blur,
+            blur_t,
+        )))
         .border_1()
-        .border_color(if blur {
-            rgba(palette.border_keycap_blur)
-        } else {
-            rgb(palette.border_keycap)
-        })
+        .border_color(rgba(lerp_rgb_to_rgba(
+            palette.border_keycap,
+            palette.border_keycap_blur,
+            blur_t,
+        )))
         .text_size(px(10.0))
         .text_color(rgb(palette.text_secondary))
         .child(label)
@@ -1609,6 +1985,10 @@ impl Focusable for GlimmerRoot {
 
 impl Render for GlimmerRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.config.blur && self.blur_t <= 0.001 && self.blur_appearance_active {
+            window.set_background_appearance(WindowBackgroundAppearance::Transparent);
+            self.blur_appearance_active = false;
+        }
         let palette = Theme::resolve(self.config.theme, window.appearance());
         let card_height = self.window_height.clamp(Theme::SEARCH_BAR_HEIGHT, Theme::WINDOW_HEIGHT);
         if self.config.blur {
@@ -1624,16 +2004,25 @@ impl Render for GlimmerRoot {
                 }
             }
         }
-        let mut card = div()
+        let border_col = lerp_rgba(
+            palette.border_blur & 0xffffff00,
+            palette.border_blur,
+            self.blur_t,
+        );
+        let blur_t = self.blur_t;
+        let card = div()
+            .relative()
             .flex()
             .flex_col()
             .w_full()
             .h(px(card_height))
-            .bg(if self.config.blur {
-                rgba(palette.bg_window_blur)
-            } else {
-                rgb(palette.bg_window)
-            })
+            .bg(rgba(lerp_rgb_to_rgba(
+                palette.bg_window,
+                palette.bg_window_blur,
+                blur_t,
+            )))
+            .border_1()
+            .border_color(rgba(border_col))
             .rounded(px(16.0))
             .squircle()
             .overflow_hidden()
@@ -1643,10 +2032,17 @@ impl Render for GlimmerRoot {
             .child(match self.pane {
                 ActivePane::Launcher => self.render_launcher(palette, cx).into_any_element(),
                 ActivePane::Settings => self.render_settings(palette, cx).into_any_element(),
-            });
-        if self.config.blur {
-            card = card.border_1().border_color(rgba(palette.border_blur));
-        }
+            })
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        paint_specular_rim(bounds, Some(16.0), blur_t, palette, window);
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            );
 
         div()
             .key_context("Glimmer")
