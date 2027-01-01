@@ -2,17 +2,20 @@
 
 A fast, keyboard-first desktop launcher written in **Rust** with **GPUI**, inspired by Raycast.
 
-- Starts minimized to the system tray with the file index warm in memory
+- Starts minimized to the system tray with app & file indexes warm in memory
+- Fast fuzzy **app search & launch** across Linux (`.desktop` / Flatpak / Snap), macOS (`.app`), and Windows (`.lnk` / `.url`) with persistent launch-count prioritization
+- Native app icons resolved in the background with embedded **Solar** bold-duotone SVG fallbacks and file/command icons
 - Fast fuzzy file search powered by `ignore` + `nucleo`
-- Built-in **Settings** pane (in-window, fully keyboard-traversable)
-- Smooth sliding selection pill and compact-to-expanded search bar animation
+- Built-in **Settings** pane (in-window, fully keyboard-traversable) with **System / Light / Dark** theme selector and optional **Blur** mode
+- Powered by [`sonorahq/gpui`](https://github.com/sonorahq/gpui) with squircle corners, smooth sliding selection pill, bottom edge fade, and compact-to-expanded search bar animation
 - Desktop-agnostic global hotkeys on Linux via `xdg-desktop-portal` (`GlobalShortcuts`), and `rdev` on macOS/Windows
 
 ## Project Structure
 
-- `crates/glimmer-core` — Domain types, `SearchProvider` trait, `ProviderRegistry`, hotkey model, and TOML config
+- `crates/glimmer-core` — Domain types, `SearchProvider` trait, `ProviderRegistry`, hotkey model, theme modes, and TOML config
+- `crates/glimmer-apps` — Cross-platform app discovery, icon resolution/caching, detached launch actions, and launch-count persistence
 - `crates/glimmer-files` — Background filesystem indexer (`ignore`), fuzzy matcher (`nucleo`), and open/reveal actions
-- `crates/glimmer-app` — GPUI frontend (`Launcher` & `Settings` panes), system tray (`ksni` / `tray-icon`), and hotkey backends (`ashpd` / `rdev`)
+- `crates/glimmer-app` — GPUI frontend (`Launcher` & `Settings` panes), embedded Solar SVG assets, system tray (`ksni` / `tray-icon`), and hotkey backends (`ashpd` / `rdev`)
 
 ## Prerequisites
 
@@ -37,7 +40,7 @@ cargo build --release -p glimmer-app
 ## Test
 
 ```bash
-cargo test -p glimmer-core -p glimmer-files
+cargo test -p glimmer-core -p glimmer-apps -p glimmer-files
 ```
 
 ## Default Shortcuts
@@ -46,7 +49,7 @@ cargo test -p glimmer-core -p glimmer-files
 |---|---|
 | `Super + Shift + Space` | Toggle Glimmer globally (configurable in Settings) |
 | `↑` / `↓` | Move selection |
-| `↵` | Open selected file or run command |
+| `↵` | Launch app, open file, or run command |
 | `Ctrl + ↵` | Reveal file in file manager |
 | `Ctrl + Y` | Copy file path |
 | `Ctrl + ,` / `Tab` | Open Settings pane |
