@@ -278,6 +278,25 @@ fn open_or_focus_window(
         cx,
     );
     #[cfg(target_os = "windows")]
+    let backdrop = if latest_config.blur {
+        let scale = win32::primary_scale_factor();
+        let bx: f32 = bounds.origin.x.into();
+        let by: f32 = bounds.origin.y.into();
+        let bw: f32 = bounds.size.width.into();
+        let bh: f32 = bounds.size.height.into();
+        win32::capture_blurred_backdrop(
+            (bx * scale).round() as i32,
+            (by * scale).round() as i32,
+            (bw * scale).round() as i32,
+            (bh * scale).round() as i32,
+            10,
+        )
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "windows"))]
+    let backdrop: Option<()> = None;
+    #[cfg(target_os = "windows")]
     let window_background = WindowBackgroundAppearance::Transparent;
     #[cfg(not(target_os = "windows"))]
     let window_background = if latest_config.blur {
@@ -330,13 +349,14 @@ fn open_or_focus_window(
                 hotkey_c,
                 os_shortcut_label,
                 status_message,
+                backdrop,
                 cx,
             )
         });
         root.update(cx, |r, cx| r.focus_input(window, cx));
         #[cfg(target_os = "windows")]
         {
-            win32::disable_shadow(window);
+            win32::disable_shadow(window, Theme::WINDOW_WIDTH, Theme::WINDOW_HEIGHT);
             win32::force_focus(window);
         }
         root

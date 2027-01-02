@@ -11,10 +11,11 @@ use glimmer_core::{
 };
 use glimmer_files::FileSearchProvider;
 use glimmer_files::actions::{open_path, reveal_in_file_manager};
+use gpui::prelude::FluentBuilder;
 use gpui::{
     App, BoxShadow, ClipboardItem, ClipboardKind, Context, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PathBuilder, Render,
-    ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
+    ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, StyledImage,
     UniformListScrollHandle, Window, WindowBackgroundAppearance, canvas, div, img,
     linear_color_stop, linear_gradient, point, px, rgb, rgba, svg, uniform_list,
 };
@@ -253,6 +254,12 @@ pub struct GlimmerRoot {
     blur_t: f32,
     blur_anim_gen: usize,
     blur_appearance_active: bool,
+    #[cfg(target_os = "windows")]
+    backdrop: Option<crate::win32::BlurredBackdrop>,
+    #[cfg(target_os = "windows")]
+    backdrop_cache: Option<(usize, Arc<gpui::RenderImage>)>,
+    #[cfg(not(target_os = "windows"))]
+    backdrop: Option<()>,
 
     // Settings state
     settings_tab: SettingsTab,
@@ -295,10 +302,14 @@ impl GlimmerRoot {
         hotkey_manager: Arc<HotkeyManager>,
         os_shortcut_label: Option<String>,
         status_message: Option<String>,
+        #[cfg(target_os = "windows")]
+        backdrop: Option<crate::win32::BlurredBackdrop>,
+        #[cfg(not(target_os = "windows"))]
+        backdrop: Option<()>,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
-        let initial_blur = !cfg!(target_os = "windows") && config.blur;
+        let initial_blur = config.blur;
         let mut this = Self {
             pane: initial_pane,
             focus_handle,
@@ -334,6 +345,9 @@ impl GlimmerRoot {
             blur_t: if initial_blur { 1.0 } else { 0.0 },
             blur_anim_gen: 0,
             blur_appearance_active: initial_blur,
+            backdrop,
+            #[cfg(target_os = "windows")]
+            backdrop_cache: None,
 
             // Settings state
             settings_tab: SettingsTab::Settings,
@@ -1572,20 +1586,15 @@ impl GlimmerRoot {
                 cx.notify();
             }
             SettingsRow::Blur => {
-                #[cfg(target_os = "windows")]
-                {
-                    let _ = window;
-                    self.status_message = Some("Blur is disabled on Windows".into());
-                    cx.notify();
+                self.config.blur = !self.config.blur;
+                #[cfg(not(target_os = "windows"))]
+                if self.config.blur {
+                    window.set_background_appearance(WindowBackgroundAppearance::Blurred);
+                    self.blur_appearance_active = true;
                 }
+                self.animate_blur(cx);
                 #[cfg(not(target_os = "windows"))]
                 {
-                    self.config.blur = !self.config.blur;
-                    if self.config.blur {
-                        window.set_background_appearance(WindowBackgroundAppearance::Blurred);
-                        self.blur_appearance_active = true;
-                    }
-                    self.animate_blur(cx);
                     let target_h = if self.config.blur {
                         self.window_height
                             .clamp(Theme::SEARCH_BAR_HEIGHT, Theme::WINDOW_HEIGHT)
@@ -1593,14 +1602,25 @@ impl GlimmerRoot {
                         Theme::WINDOW_HEIGHT
                     };
                     window.resize(gpui::size(px(Theme::WINDOW_WIDTH), px(target_h)));
-                    self.status_message = Some(if self.config.blur {
-                        "Blur enabled (depends on OS compositor)".into()
-                    } else {
-                        "Blur disabled".into()
-                    });
-                    self.save_config();
-                    cx.notify();
                 }
+                self.status_message = Some(if self.config.blur {
+                    #[cfg(target_os = "windows")]
+                    {
+                        if self.backdrop.is_some() {
+                            "Blur enabled (snapshot backdrop)".into()
+                        } else {
+                            "Blur enabled (reopen launcher to capture backdrop)".into()
+                        }
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        "Blur enabled (depends on OS compositor)".into()
+                    }
+                } else {
+                    "Blur disabled".into()
+                });
+                self.save_config();
+                cx.notify();
             }
             SettingsRow::Theme => {
                 self.config.theme = self.config.theme.next();
@@ -3900,17 +3920,38 @@ impl Render for GlimmerRoot {
             self.blur_t,
         );
         let blur_t = self.blur_t;
+        #[cfg(target_os = "windows")]
+        let backdrop_img: Option<Arc<gpui::RenderImage>> =
+            if blur_t > 0.001 && let Some(ref b) = self.backdrop {
+                let ratio = (card_height / Theme::WINDOW_HEIGHT).clamp(0.0, 1.0);
+                let vis_h = ((b.height() as f32 * ratio).round() as usize).clamp(1, b.height());
+                if let Some((cached_h, ref img)) = self.backdrop_cache
+                    && cached_h == vis_h
+                {
+                    Some(Arc::clone(img))
+                } else {
+                    let img = b.slice(ratio);
+                    self.backdrop_cache = Some((vis_h, Arc::clone(&img)));
+                    Some(img)
+                }
+            } else {
+                None
+            };
+        #[cfg(not(target_os = "windows"))]
+        let backdrop_img: Option<Arc<gpui::RenderImage>> = None;
+        let has_backdrop = backdrop_img.is_some();
+        let card_bg = rgba(lerp_rgb_to_rgba(
+            palette.bg_window,
+            palette.bg_window_blur,
+            blur_t,
+        ));
         let card = div()
             .relative()
             .flex()
             .flex_col()
             .w_full()
             .h(px(card_height))
-            .bg(rgba(lerp_rgb_to_rgba(
-                palette.bg_window,
-                palette.bg_window_blur,
-                blur_t,
-            )))
+            .when(!has_backdrop, |this| this.bg(card_bg))
             .border_1()
             .border_color(rgba(border_col))
             .rounded(px(16.0))
@@ -3919,13 +3960,38 @@ impl Render for GlimmerRoot {
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
-            .child(match self.pane {
-                ActivePane::Launcher => self.render_launcher(palette, cx).into_any_element(),
-                ActivePane::Settings => self.render_settings(palette, cx).into_any_element(),
-                ActivePane::SystemControls => {
-                    self.render_system_controls(palette, cx).into_any_element()
-                }
+            .when_some(backdrop_img, |this, backdrop| {
+                this.child(
+                    img(backdrop)
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(card_height))
+                        .rounded(px(16.0))
+                        .squircle()
+                        .object_fit(gpui::ObjectFit::Fill)
+                        .opacity(blur_t),
+                )
             })
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .rounded(px(16.0))
+                    .squircle()
+                    .overflow_hidden()
+                    .when(has_backdrop, |this| this.bg(card_bg))
+                    .child(match self.pane {
+                        ActivePane::Launcher => self.render_launcher(palette, cx).into_any_element(),
+                        ActivePane::Settings => self.render_settings(palette, cx).into_any_element(),
+                        ActivePane::SystemControls => {
+                            self.render_system_controls(palette, cx).into_any_element()
+                        }
+                    }),
+            )
             .child(
                 canvas(
                     |_, _, _| (),
