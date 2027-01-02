@@ -335,7 +335,10 @@ fn open_or_focus_window(
         });
         root.update(cx, |r, cx| r.focus_input(window, cx));
         #[cfg(target_os = "windows")]
-        win32::force_focus(window);
+        {
+            win32::disable_shadow(window);
+            win32::force_focus(window);
+        }
         root
     });
 
