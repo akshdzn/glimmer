@@ -11,11 +11,11 @@ use glimmer_core::{
 use glimmer_files::FileSearchProvider;
 use glimmer_files::actions::{open_path, reveal_in_file_manager};
 use gpui::{
-    App, BoxShadow, ClipboardItem, Context, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, PathBuilder, Render, ScrollHandle, ScrollStrategy,
-    SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window,
-    WindowBackgroundAppearance, canvas, div, img, linear_color_stop, linear_gradient, point, px,
-    rgb, rgba, size, svg, uniform_list,
+    App, BoxShadow, ClipboardItem, ClipboardKind, Context, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PathBuilder, Render,
+    ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
+    UniformListScrollHandle, Window, WindowBackgroundAppearance, canvas, div, img,
+    linear_color_stop, linear_gradient, point, px, rgb, rgba, size, svg, uniform_list,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -37,6 +37,28 @@ fn settings_row_top(ix: usize) -> f32 {
 
 fn actions_menu_row_top(ix: usize) -> f32 {
     ACTIONS_MENU_PAD + ix as f32 * (ACTIONS_MENU_ROW_HEIGHT + ACTIONS_MENU_ROW_GAP)
+}
+
+/// Estimate how many pixels a row's subtitle overflows its single-line slot.
+fn estimate_subtitle_overflow(item: &SearchItem) -> f32 {
+    if item.subtitle.is_empty() {
+        return 0.0;
+    }
+    let kind_width = match &item.icon {
+        ItemIcon::File { is_dir: true, .. } => 48.0,
+        ItemIcon::File { is_dir: false, .. } => 32.0,
+        ItemIcon::Command("cmd:calc") => 36.0,
+        ItemIcon::Command(_) => 64.0,
+        ItemIcon::App { .. } => 34.0,
+    };
+    let is_calc = item.provider_id == "calc";
+    let title_char_w = if is_calc { 9.5 } else { 7.1 };
+    let title_width = item.title.chars().count() as f32 * title_char_w;
+    // Window (660) - list pad (16) - row pad (20) - icon+gap (30) - title - gap (8) - kind+pl (kind+12)
+    let available = (Theme::WINDOW_WIDTH - 16.0 - 20.0 - 30.0 - title_width - 8.0 - kind_width - 12.0)
+        .max(0.0);
+    let subtitle_width = item.subtitle.chars().count() as f32 * 6.5;
+    (subtitle_width - available).max(0.0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,6 +213,8 @@ pub struct GlimmerRoot {
     launcher_scroll: UniformListScrollHandle,
     highlight_y: f32,
     highlight_anim_gen: usize,
+    marquee_offset: f32,
+    marquee_anim_gen: usize,
     actions_menu_open: bool,
     actions_menu_index: usize,
     actions_menu_highlight_y: f32,
@@ -252,6 +276,8 @@ impl GlimmerRoot {
             launcher_scroll: UniformListScrollHandle::new(),
             highlight_y: 0.0,
             highlight_anim_gen: 0,
+            marquee_offset: 0.0,
+            marquee_anim_gen: 0,
             actions_menu_open: false,
             actions_menu_index: 0,
             actions_menu_highlight_y: ACTIONS_MENU_PAD,
@@ -311,6 +337,7 @@ impl GlimmerRoot {
             self.refresh_results();
             self.highlight_y = self.selected_index as f32 * LAUNCHER_ROW_HEIGHT;
             self.highlight_anim_gen += 1;
+            self.restart_marquee(cx);
         } else {
             self.settings_highlight_y = settings_row_top(self.settings_index);
             self.settings_highlight_anim_gen += 1;
@@ -710,13 +737,13 @@ impl GlimmerRoot {
                 }
             }
             Action::CopyToClipboard(text) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(text));
                 self.status_message = Some("Copied path to clipboard".into());
                 cx.notify();
             }
             Action::CopyResult(text) => {
                 self.status_message = Some(format!("Copied {text} to clipboard"));
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(text));
                 cx.notify();
             }
             Action::OpenSettings => {
@@ -842,6 +869,7 @@ impl GlimmerRoot {
                     self.launcher_scroll
                         .scroll_to_item(self.selected_index, ScrollStrategy::Nearest);
                     self.animate_launcher_highlight(cx);
+                    self.restart_marquee(cx);
                     cx.notify();
                 }
             }
@@ -851,6 +879,7 @@ impl GlimmerRoot {
                     self.launcher_scroll
                         .scroll_to_item(self.selected_index, ScrollStrategy::Nearest);
                     self.animate_launcher_highlight(cx);
+                    self.restart_marquee(cx);
                     cx.notify();
                 }
             }
@@ -880,6 +909,53 @@ impl GlimmerRoot {
                 {
                     self.execute_action(act, window, cx);
                 }
+            }
+            "v" if mods.control || mods.platform => {
+                if let Some(text) = cx
+                    .read_clipboard(ClipboardKind::Standard)
+                    .and_then(|item| item.text())
+                {
+                    let sanitized: String = text
+                        .chars()
+                        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
+                        .filter(|c| !c.is_control())
+                        .collect();
+                    if !sanitized.is_empty() {
+                        let pos = self.query_cursor.min(self.query.len());
+                        self.query.insert_str(pos, &sanitized);
+                        self.query_cursor = pos + sanitized.len();
+                        self.selected_index = 0;
+                        self.snap_launcher_highlight();
+                        self.refresh_results();
+                        self.restart_marquee(cx);
+                        self.launcher_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                        self.animate_window_height(window, cx);
+                        cx.notify();
+                    }
+                }
+            }
+            "c" if (mods.control || mods.platform) && !self.query.is_empty() => {
+                cx.write_clipboard(
+                    ClipboardKind::Standard,
+                    ClipboardItem::new_string(self.query.clone()),
+                );
+                self.status_message = Some("Copied query to clipboard".into());
+                cx.notify();
+            }
+            "x" if (mods.control || mods.platform) && !self.query.is_empty() => {
+                cx.write_clipboard(
+                    ClipboardKind::Standard,
+                    ClipboardItem::new_string(self.query.clone()),
+                );
+                self.query.clear();
+                self.query_cursor = 0;
+                self.selected_index = 0;
+                self.snap_launcher_highlight();
+                self.refresh_results();
+                self.restart_marquee(cx);
+                self.launcher_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                self.animate_window_height(window, cx);
+                cx.notify();
             }
             "left" => {
                 if self.query_cursor > 0 {
@@ -932,6 +1008,7 @@ impl GlimmerRoot {
                     self.selected_index = 0;
                     self.snap_launcher_highlight();
                     self.refresh_results();
+                    self.restart_marquee(cx);
                     self.launcher_scroll.scroll_to_item(0, ScrollStrategy::Top);
                     self.animate_window_height(window, cx);
                     cx.notify();
@@ -948,6 +1025,7 @@ impl GlimmerRoot {
                     self.selected_index = 0;
                     self.snap_launcher_highlight();
                     self.refresh_results();
+                    self.restart_marquee(cx);
                     self.launcher_scroll.scroll_to_item(0, ScrollStrategy::Top);
                     self.animate_window_height(window, cx);
                     cx.notify();
@@ -986,6 +1064,7 @@ impl GlimmerRoot {
                         self.selected_index = 0;
                         self.snap_launcher_highlight();
                         self.refresh_results();
+                        self.restart_marquee(cx);
                         self.launcher_scroll.scroll_to_item(0, ScrollStrategy::Top);
                         self.animate_window_height(window, cx);
                         cx.notify();
@@ -1401,6 +1480,83 @@ impl GlimmerRoot {
         cx.notify();
     }
 
+    fn restart_marquee(&mut self, cx: &mut Context<Self>) {
+        self.marquee_offset = 0.0;
+        self.marquee_anim_gen = self.marquee_anim_gen.wrapping_add(1);
+        let anim_gen = self.marquee_anim_gen;
+
+        let overflow = self
+            .results
+            .get(self.selected_index)
+            .map(estimate_subtitle_overflow)
+            .unwrap_or(0.0);
+        if overflow <= 4.0 {
+            return;
+        }
+        // Add a little breathing room so the last characters fully clear the right fade.
+        let max_scroll = overflow + 18.0;
+
+        cx.spawn(async move |this, cx| {
+            // Phase 0: initial hold, Phase 1: scroll left, Phase 2: hold end, Phase 3: scroll back
+            let mut phase: u8 = 0;
+            let mut hold_ms: u64 = 900;
+            let mut offset: f32 = 0.0;
+
+            loop {
+                let tick_ms = if phase == 0 || phase == 2 {
+                    hold_ms
+                } else {
+                    16
+                };
+                cx.background_executor()
+                    .timer(Duration::from_millis(tick_ms))
+                    .await;
+
+                let keep_going = this
+                    .update(cx, |root, cx| {
+                        if root.marquee_anim_gen != anim_gen || root.pane != ActivePane::Launcher {
+                            return false;
+                        }
+                        match phase {
+                            0 => {
+                                phase = 1;
+                            }
+                            1 => {
+                                offset += 0.68; // ~42 px/s
+                                if offset >= max_scroll {
+                                    offset = max_scroll;
+                                    phase = 2;
+                                    hold_ms = 1100;
+                                }
+                                root.marquee_offset = offset;
+                                cx.notify();
+                            }
+                            2 => {
+                                phase = 3;
+                            }
+                            _ => {
+                                offset -= 2.2; // snappy return to start
+                                if offset <= 0.0 {
+                                    offset = 0.0;
+                                    phase = 0;
+                                    hold_ms = 900;
+                                }
+                                root.marquee_offset = offset;
+                                cx.notify();
+                            }
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn prev_char_boundary(&self, pos: usize) -> usize {
         let mut p = pos.min(self.query.len());
         while p > 0 {
@@ -1580,6 +1736,7 @@ impl GlimmerRoot {
         let list = uniform_list("glimmer-results", count, {
             let results = self.results.clone();
             let view = view.clone();
+            let marquee_offset = self.marquee_offset;
             move |range, _window, _cx| {
                 range
                     .map(|ix| {
@@ -1711,6 +1868,7 @@ impl GlimmerRoot {
                                     .child(
                                         div()
                                             .flex()
+                                            .flex_1()
                                             .items_center()
                                             .gap(px(8.0))
                                             .min_w_0()
@@ -1718,18 +1876,62 @@ impl GlimmerRoot {
                                             .child(
                                                 div()
                                                     .flex_shrink_0()
-                                                    .text_size(px(13.0))
+                                                    .whitespace_nowrap()
+                                                    .text_size(px(if item.provider_id == "calc" {
+                                                        16.5
+                                                    } else {
+                                                        13.0
+                                                    }))
+                                                    .font_weight(if item.provider_id == "calc" {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::NORMAL
+                                                    })
                                                     .text_color(rgb(palette.text_primary))
                                                     .child(item.title.clone()),
                                             )
-                                            .child(
-                                                div()
+                                            .child({
+                                                let overflow = estimate_subtitle_overflow(item);
+                                                let is_overflowing = overflow > 4.0;
+                                                let max_scroll = overflow + 18.0;
+                                                let scroll_x = if is_selected && is_overflowing {
+                                                    marquee_offset.clamp(0.0, max_scroll)
+                                                } else {
+                                                    0.0
+                                                };
+                                                let fade_left = if is_selected
+                                                    && is_overflowing
+                                                    && scroll_x > 1.0
+                                                {
+                                                    px(16.0)
+                                                } else {
+                                                    px(0.0)
+                                                };
+                                                let fade_right = if is_overflowing
+                                                    && (!is_selected || scroll_x < max_scroll - 1.0)
+                                                {
+                                                    px(28.0)
+                                                } else {
+                                                    px(0.0)
+                                                };
+                                                let mut sub_viewport = div()
+                                                    .flex_1()
                                                     .min_w_0()
-                                                    .overflow_hidden()
-                                                    .text_size(px(12.0))
-                                                    .text_color(rgb(palette.text_secondary))
-                                                    .child(item.subtitle.clone()),
-                                            ),
+                                                    .overflow_hidden();
+                                                if is_overflowing {
+                                                    sub_viewport =
+                                                        sub_viewport.fade_sides(fade_left, fade_right);
+                                                }
+                                                sub_viewport.child(
+                                                    div()
+                                                        .relative()
+                                                        .left(px(-scroll_x))
+                                                        .whitespace_nowrap()
+                                                        .text_size(px(12.0))
+                                                        .text_color(rgb(palette.text_secondary))
+                                                        .child(item.subtitle.clone()),
+                                                )
+                                            }),
                                     ),
                             )
                             .child(
