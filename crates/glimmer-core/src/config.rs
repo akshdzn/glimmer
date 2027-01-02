@@ -53,9 +53,11 @@ pub struct Config {
     pub apps_enabled: bool,
     pub files_enabled: bool,
     pub calc_enabled: bool,
+    pub sys_enabled: bool,
     pub apps_shortcut: String,
     pub files_shortcut: String,
     pub calc_shortcut: String,
+    pub sys_shortcut: String,
 }
 
 impl Default for Config {
@@ -79,9 +81,11 @@ impl Default for Config {
             apps_enabled: true,
             files_enabled: true,
             calc_enabled: true,
+            sys_enabled: true,
             apps_shortcut: "app".into(),
             files_shortcut: "file".into(),
             calc_shortcut: "calc".into(),
+            sys_shortcut: "sys".into(),
         }
     }
 }
@@ -131,8 +135,10 @@ mod tests {
         assert!(decoded.apps_enabled);
         assert!(decoded.files_enabled);
         assert!(decoded.calc_enabled);
+        assert!(decoded.sys_enabled);
         assert_eq!(decoded.apps_shortcut, "app");
         assert_eq!(decoded.files_shortcut, "file");
         assert_eq!(decoded.calc_shortcut, "calc");
+        assert_eq!(decoded.sys_shortcut, "sys");
     }
 }

@@ -84,6 +84,67 @@ impl Palette {
             text_muted: 0x636369,
         }
     }
+    /// Smoothly interpolate every color between `from` and `to` by `t` in `[0.0, 1.0]`.
+    pub fn lerp(from: Self, to: Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        if t <= 0.001 {
+            return from;
+        }
+        if t >= 0.999 {
+            return to;
+        }
+        Self {
+            bg_window: lerp_rgb(from.bg_window, to.bg_window, t),
+            bg_window_blur: lerp_rgba(from.bg_window_blur, to.bg_window_blur, t),
+            bg_row_selected: lerp_rgb(from.bg_row_selected, to.bg_row_selected, t),
+            bg_row_selected_blur: lerp_rgba(from.bg_row_selected_blur, to.bg_row_selected_blur, t),
+            bg_keycap: lerp_rgb(from.bg_keycap, to.bg_keycap, t),
+            bg_keycap_blur: lerp_rgba(from.bg_keycap_blur, to.bg_keycap_blur, t),
+            border_keycap: lerp_rgb(from.border_keycap, to.border_keycap, t),
+            border_keycap_blur: lerp_rgba(from.border_keycap_blur, to.border_keycap_blur, t),
+            border_blur: lerp_rgba(from.border_blur, to.border_blur, t),
+            glass_pill_bg_top: lerp_rgba(from.glass_pill_bg_top, to.glass_pill_bg_top, t),
+            glass_pill_bg_bottom: lerp_rgba(from.glass_pill_bg_bottom, to.glass_pill_bg_bottom, t),
+            glass_pill_bg_top_blur: lerp_rgba(
+                from.glass_pill_bg_top_blur,
+                to.glass_pill_bg_top_blur,
+                t,
+            ),
+            glass_pill_bg_bottom_blur: lerp_rgba(
+                from.glass_pill_bg_bottom_blur,
+                to.glass_pill_bg_bottom_blur,
+                t,
+            ),
+            glass_pill_rim_a: lerp_rgba(from.glass_pill_rim_a, to.glass_pill_rim_a, t),
+            glass_pill_rim_a_blur: lerp_rgba(
+                from.glass_pill_rim_a_blur,
+                to.glass_pill_rim_a_blur,
+                t,
+            ),
+            glass_pill_rim_b: lerp_rgba(from.glass_pill_rim_b, to.glass_pill_rim_b, t),
+            glass_pill_rim_b_blur: lerp_rgba(
+                from.glass_pill_rim_b_blur,
+                to.glass_pill_rim_b_blur,
+                t,
+            ),
+            glass_pill_shadow: lerp_rgba(from.glass_pill_shadow, to.glass_pill_shadow, t),
+            text_primary: lerp_rgb(from.text_primary, to.text_primary, t),
+            text_secondary: lerp_rgb(from.text_secondary, to.text_secondary, t),
+            text_muted: lerp_rgb(from.text_muted, to.text_muted, t),
+        }
+    }
+}
+
+/// Linearly interpolate two `0xRRGGBB` colors by `t` in `[0.0, 1.0]`.
+pub fn lerp_rgb(from: u32, to: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    let ch = |shift: u32| -> u32 {
+        let a = ((from >> shift) & 0xff) as f32;
+        let b = ((to >> shift) & 0xff) as f32;
+        (a * inv + b * t).round().clamp(0.0, 255.0) as u32
+    };
+    (ch(16) << 16) | (ch(8) << 8) | ch(0)
 }
 
 /// Linearly interpolate two `0xRRGGBBAA` colors by `t` in `[0.0, 1.0]`.
@@ -118,6 +179,7 @@ impl Theme {
     pub const ICON_FILE_BG: u32 = 0x3a3a40;
     pub const ICON_APP_BG: u32 = 0xe07a3d;
     pub const ICON_CALC_BG: u32 = 0x2e9e6b;
+    pub const ICON_SYS_BG: u32 = 0x2f80ed;
 
     pub const WINDOW_WIDTH: f32 = 660.0;
     pub const WINDOW_HEIGHT: f32 = 420.0;

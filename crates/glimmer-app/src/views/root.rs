@@ -1,6 +1,7 @@
 use crate::assets::GlimmerAssets;
 use crate::calc::CalculatorProvider;
 use crate::hotkey::HotkeyManager;
+use crate::sys::{SystemState, apply_command, read_system_state};
 use crate::theme::{Palette, Theme, lerp_rgb_to_rgba, lerp_rgba};
 use glimmer_apps::AppSearchProvider;
 use glimmer_apps::actions::launch_app;
@@ -65,6 +66,28 @@ fn estimate_subtitle_overflow(item: &SearchItem) -> f32 {
 pub enum ActivePane {
     Launcher,
     Settings,
+    SystemControls,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SysRow {
+    Volume,
+    Brightness,
+    Wifi,
+    Bluetooth,
+    DarkMode,
+    Back,
+}
+
+impl SysRow {
+    const ALL: &'static [Self] = &[
+        Self::Volume,
+        Self::Brightness,
+        Self::Wifi,
+        Self::Bluetooth,
+        Self::DarkMode,
+        Self::Back,
+    ];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +170,7 @@ enum SettingsRow {
     AppSearch,
     FileSearch,
     Calculator,
+    SystemControls,
     Back,
 }
 
@@ -186,6 +210,7 @@ impl SettingsRow {
                 Self::AppSearch,
                 Self::FileSearch,
                 Self::Calculator,
+                Self::SystemControls,
                 Self::Back,
             ],
         }
@@ -239,9 +264,23 @@ pub struct GlimmerRoot {
     adding_root: bool,
     new_root_input: String,
     editing_shortcut: Option<ActivePluginFilter>,
+    editing_sys_shortcut: bool,
     shortcut_input: String,
     os_shortcut_label: Option<String>,
     status_message: Option<String>,
+
+    // System controls state
+    sys_state: SystemState,
+    sys_index: usize,
+    sys_highlight_y: f32,
+    sys_highlight_anim_gen: usize,
+    sys_vol_display: f32,
+    sys_bright_display: f32,
+    sys_slider_anim_gen: usize,
+    dark_mode_override: Option<bool>,
+    theme_t: Option<f32>,
+    theme_target_dark: Option<bool>,
+    theme_anim_gen: usize,
 }
 
 impl GlimmerRoot {
@@ -305,9 +344,21 @@ impl GlimmerRoot {
             adding_root: false,
             new_root_input: String::new(),
             editing_shortcut: None,
+            editing_sys_shortcut: false,
             shortcut_input: String::new(),
             os_shortcut_label,
             status_message,
+            sys_state: SystemState::default(),
+            sys_index: 0,
+            sys_highlight_y: 0.0,
+            sys_highlight_anim_gen: 0,
+            sys_vol_display: 0.0,
+            sys_bright_display: 0.0,
+            sys_slider_anim_gen: 0,
+            dark_mode_override: None,
+            theme_t: None,
+            theme_target_dark: None,
+            theme_anim_gen: 0,
         };
         this.refresh_results();
         this
@@ -318,6 +369,7 @@ impl GlimmerRoot {
         self.recording_hotkey = false;
         self.adding_root = false;
         self.editing_shortcut = None;
+        self.editing_sys_shortcut = false;
         self.shortcut_input.clear();
         self.settings_tabs_focused = false;
         self.actions_menu_open = false;
@@ -338,6 +390,14 @@ impl GlimmerRoot {
             self.highlight_y = self.selected_index as f32 * LAUNCHER_ROW_HEIGHT;
             self.highlight_anim_gen += 1;
             self.restart_marquee(cx);
+        } else if pane == ActivePane::SystemControls {
+            self.sys_state = read_system_state();
+            self.sys_vol_display = self.sys_state.volume as f32;
+            self.sys_bright_display = self.sys_state.brightness.unwrap_or(0) as f32;
+            self.sys_index = 0;
+            self.sys_highlight_y = 0.0;
+            self.sys_highlight_anim_gen = self.sys_highlight_anim_gen.wrapping_add(1);
+            self.sys_slider_anim_gen = self.sys_slider_anim_gen.wrapping_add(1);
         } else {
             self.settings_highlight_y = settings_row_top(self.settings_index);
             self.settings_highlight_anim_gen += 1;
@@ -458,6 +518,11 @@ impl GlimmerRoot {
     fn target_window_height(&self) -> f32 {
         match self.pane {
             ActivePane::Settings => Theme::WINDOW_HEIGHT,
+            ActivePane::SystemControls => {
+                // Header (52) + label (22) + 6 rows (6*44=264) + padding (12) + footer (54) = 404
+                (Theme::SEARCH_BAR_HEIGHT + 22.0 + 6.0 * 44.0 + 12.0 + 54.0)
+                    .min(Theme::WINDOW_HEIGHT)
+            }
             ActivePane::Launcher => {
                 // Footer bar is pt(6) + pill(36) + pb(10) = 52px, plus ~2px outer border.
                 const FOOTER_HEIGHT: f32 = 54.0;
@@ -674,12 +739,14 @@ impl GlimmerRoot {
             let apps_enabled = self.config.apps_enabled;
             let files_enabled = self.config.files_enabled;
             let calc_enabled = self.config.calc_enabled;
+            let sys_enabled = self.config.sys_enabled;
             self.results = self.registry.search_filtered(&q, |id| match filter {
                 Some(f) => id == f.provider_id(),
                 None => {
                     (id != "apps" || apps_enabled)
                         && (id != "files" || files_enabled)
                         && (id != "calc" || calc_enabled)
+                        && (id != "sys" || sys_enabled)
                 }
             });
         }
@@ -746,6 +813,36 @@ impl GlimmerRoot {
                 cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(text));
                 cx.notify();
             }
+            Action::SystemControl(cmd) => {
+                if let glimmer_core::SystemCommand::SetDarkMode(on) = cmd {
+                    self.dark_mode_override = Some(on);
+                } else if cmd == glimmer_core::SystemCommand::ToggleDarkMode {
+                    let next = !self
+                        .dark_mode_override
+                        .unwrap_or(self.sys_state.dark_mode);
+                    self.dark_mode_override = Some(next);
+                }
+                match apply_command(cmd) {
+                    Ok(msg) => {
+                        self.status_message = Some(msg);
+                        if self.pane == ActivePane::SystemControls {
+                            self.sys_state = read_system_state();
+                            self.animate_sys_sliders(cx);
+                        }
+                    }
+                    Err(err) => {
+                        warn!("System control failed: {err}");
+                        self.status_message = Some(err);
+                    }
+                }
+                cx.notify();
+            }
+            Action::OpenSystemControls => {
+                self.query.clear();
+                self.query_cursor = 0;
+                self.active_filter = None;
+                self.set_pane(ActivePane::SystemControls, window, cx);
+            }
             Action::OpenSettings => {
                 self.set_pane(ActivePane::Settings, window, cx);
             }
@@ -768,6 +865,7 @@ impl GlimmerRoot {
         match self.pane {
             ActivePane::Launcher => self.handle_launcher_key(key, mods, event, window, cx),
             ActivePane::Settings => self.handle_settings_key(key, mods, event, window, cx),
+            ActivePane::SystemControls => self.handle_sys_key(key, mods, window, cx),
         }
     }
 
@@ -1051,6 +1149,21 @@ impl GlimmerRoot {
                         if ch == " "
                             && self.active_filter.is_none()
                             && self.query_cursor == self.query.len()
+                            && self.config.sys_enabled
+                            && !self.config.sys_shortcut.trim().is_empty()
+                            && self
+                                .query
+                                .trim()
+                                .eq_ignore_ascii_case(self.config.sys_shortcut.trim())
+                        {
+                            self.query.clear();
+                            self.query_cursor = 0;
+                            self.set_pane(ActivePane::SystemControls, window, cx);
+                            return;
+                        }
+                        if ch == " "
+                            && self.active_filter.is_none()
+                            && self.query_cursor == self.query.len()
                             && let Some(filter) = self.match_plugin_shortcut(&self.query)
                         {
                             self.active_filter = Some(filter);
@@ -1166,6 +1279,52 @@ impl GlimmerRoot {
                             }
                         } else if key.len() == 1 {
                             self.new_root_input.push_str(key);
+                            cx.notify();
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        if self.editing_sys_shortcut {
+            match key {
+                "escape" => {
+                    self.editing_sys_shortcut = false;
+                    self.shortcut_input.clear();
+                    self.status_message = Some("Shortcut editing cancelled".into());
+                    cx.notify();
+                }
+                "enter" => {
+                    let trimmed = self.shortcut_input.trim().to_lowercase();
+                    if trimmed.is_empty() {
+                        self.status_message = Some("Shortcut cannot be empty".into());
+                    } else {
+                        self.config.sys_shortcut = trimmed.clone();
+                        self.status_message =
+                            Some(format!("System controls shortcut set to \"{trimmed}\""));
+                        self.save_config();
+                        self.editing_sys_shortcut = false;
+                        self.shortcut_input.clear();
+                    }
+                    cx.notify();
+                }
+                "backspace" => {
+                    self.shortcut_input.pop();
+                    cx.notify();
+                }
+                "space" => {}
+                _ => {
+                    if !mods.control && !mods.alt && !mods.platform {
+                        if let Some(ch) = event.keystroke.key_char.as_deref() {
+                            if !ch.is_empty()
+                                && !ch.chars().any(|c| c.is_control() || c.is_whitespace())
+                            {
+                                self.shortcut_input.push_str(ch);
+                                cx.notify();
+                            }
+                        } else if key.len() == 1 && !key.chars().any(|c| c.is_whitespace()) {
+                            self.shortcut_input.push_str(key);
                             cx.notify();
                         }
                     }
@@ -1309,6 +1468,13 @@ impl GlimmerRoot {
                     SettingsRow::Calculator => {
                         self.start_editing_shortcut(ActivePluginFilter::Calc, cx);
                     }
+                    SettingsRow::SystemControls => {
+                        self.editing_sys_shortcut = true;
+                        self.shortcut_input = self.config.sys_shortcut.clone();
+                        self.status_message =
+                            Some("Type shortcut keyword (Enter to save, Esc to cancel)".into());
+                        cx.notify();
+                    }
                     _ => {}
                 }
             }
@@ -1332,6 +1498,13 @@ impl GlimmerRoot {
                     }
                     SettingsRow::Calculator => {
                         self.start_editing_shortcut(ActivePluginFilter::Calc, cx);
+                    }
+                    SettingsRow::SystemControls => {
+                        self.editing_sys_shortcut = true;
+                        self.shortcut_input = self.config.sys_shortcut.clone();
+                        self.status_message =
+                            Some("Type shortcut keyword (Enter to save, Esc to cancel)".into());
+                        cx.notify();
                     }
                     _ => {}
                 }
@@ -1463,6 +1636,16 @@ impl GlimmerRoot {
                     "Calculator enabled".into()
                 } else {
                     "Calculator disabled".into()
+                });
+                self.save_config();
+                cx.notify();
+            }
+            SettingsRow::SystemControls => {
+                self.config.sys_enabled = !self.config.sys_enabled;
+                self.status_message = Some(if self.config.sys_enabled {
+                    "System controls enabled".into()
+                } else {
+                    "System controls disabled".into()
                 });
                 self.save_config();
                 cx.notify();
@@ -1796,6 +1979,9 @@ impl GlimmerRoot {
                             }
                             ItemIcon::Command("cmd:calc") => {
                                 (GlimmerAssets::CALCULATOR, Theme::ICON_CALC_BG, "Calc", None)
+                            }
+                            ItemIcon::Command("cmd:sys") => {
+                                (GlimmerAssets::SLIDERS, Theme::ICON_SYS_BG, "System", None)
                             }
                             ItemIcon::Command(_) => {
                                 (GlimmerAssets::REFRESH, Theme::ICON_CMD_BG, "Command", None)
@@ -2275,7 +2461,9 @@ impl GlimmerRoot {
                         Action::OpenPath(_) | Action::LaunchApp { .. } => &["↵"],
                         Action::RevealInFileManager(_) => &["Ctrl", "↵"],
                         Action::CopyToClipboard(_) => &["Ctrl", "Y"],
-                        Action::CopyResult(_) => &["↵"],
+                        Action::CopyResult(_)
+                        | Action::SystemControl(_)
+                        | Action::OpenSystemControls => &["↵"],
                         Action::OpenSettings => &["Ctrl", ","],
                         Action::ReindexFiles | Action::QuitApp => &[],
                     };
@@ -2385,6 +2573,11 @@ impl GlimmerRoot {
         } else {
             self.config.calc_shortcut.clone()
         };
+        let sys_shortcut_value = if self.editing_sys_shortcut {
+            format!("{}_", self.shortcut_input)
+        } else {
+            self.config.sys_shortcut.clone()
+        };
 
         let mut list_container = div()
             .id("glimmer-settings-scroll")
@@ -2487,6 +2680,18 @@ impl GlimmerRoot {
                         "OFF".into()
                     },
                 ),
+                SettingsRow::SystemControls => (
+                    "System Controls".to_string(),
+                    format!(
+                        "Type \"{}\" + Space or commands like \"set vol 20\" · ↵ Toggle · ←/→ Edit shortcut",
+                        self.config.sys_shortcut
+                    ),
+                    if self.config.sys_enabled {
+                        "ON".into()
+                    } else {
+                        "OFF".into()
+                    },
+                ),
                 SettingsRow::Back => (
                     "Back to Launcher".to_string(),
                     "Or press Esc at any time".to_string(),
@@ -2557,6 +2762,68 @@ impl GlimmerRoot {
                                     });
                                 })
                                 .child(shortcut_text),
+                        )
+                        .child(
+                            div()
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .squircle()
+                                .bg(badge_bg)
+                                .text_size(px(10.5))
+                                .text_color(badge_text)
+                                .child(value),
+                        )
+                        .into_any_element()
+                }
+                SettingsRow::SystemControls => {
+                    let is_editing = self.editing_sys_shortcut;
+                    let view_shortcut = view.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .squircle()
+                                .bg(badge_bg)
+                                .border_1()
+                                .border_color(if is_editing {
+                                    rgb(palette.text_secondary).into()
+                                } else {
+                                    rgba(lerp_rgb_to_rgba(
+                                        palette.border_keycap,
+                                        palette.border_keycap_blur,
+                                        self.blur_t,
+                                    ))
+                                })
+                                .text_size(px(10.5))
+                                .text_color(if is_editing || focused {
+                                    rgb(palette.text_primary)
+                                } else {
+                                    rgb(palette.text_secondary)
+                                })
+                                .cursor_pointer()
+                                .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    view_shortcut.update(cx, |this, cx| {
+                                        this.settings_tabs_focused = false;
+                                        this.settings_index = ix;
+                                        this.editing_shortcut = None;
+                                        this.editing_sys_shortcut = true;
+                                        this.shortcut_input = this.config.sys_shortcut.clone();
+                                        this.status_message = Some(
+                                            "Type shortcut keyword (Enter to save, Esc to cancel)"
+                                                .into(),
+                                        );
+                                        this.animate_settings_highlight(cx);
+                                        cx.notify();
+                                    });
+                                })
+                                .child(sys_shortcut_value.clone()),
                         )
                         .child(
                             div()
@@ -2949,6 +3216,627 @@ fn keycap(label: &'static str, blur_t: f32, palette: Palette) -> impl IntoElemen
         .child(label)
 }
 
+impl GlimmerRoot {
+    fn handle_sys_key(
+        &mut self,
+        key: &str,
+        mods: &gpui::Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = SysRow::ALL;
+        let step: i16 = if mods.shift { 1 } else { 5 };
+        match key {
+            "escape" => {
+                self.set_pane(ActivePane::Launcher, window, cx);
+            }
+            "up" => {
+                self.sys_index = if self.sys_index == 0 {
+                    rows.len() - 1
+                } else {
+                    self.sys_index - 1
+                };
+                self.animate_sys_highlight(cx);
+                cx.notify();
+            }
+            "down" => {
+                self.sys_index = (self.sys_index + 1) % rows.len();
+                self.animate_sys_highlight(cx);
+                cx.notify();
+            }
+            "left" => match rows[self.sys_index] {
+                SysRow::Volume => {
+                    let next = (self.sys_state.volume as i16 - step).clamp(0, 100) as u8;
+                    self.run_sys_cmd(glimmer_core::SystemCommand::SetVolume(next), cx);
+                }
+                SysRow::Brightness => {
+                    if let Some(cur) = self.sys_state.brightness {
+                        let next = (cur as i16 - step).clamp(0, 100) as u8;
+                        self.run_sys_cmd(glimmer_core::SystemCommand::SetBrightness(next), cx);
+                    }
+                }
+                _ => {}
+            },
+            "right" => match rows[self.sys_index] {
+                SysRow::Volume => {
+                    let next = (self.sys_state.volume as i16 + step).clamp(0, 100) as u8;
+                    self.run_sys_cmd(glimmer_core::SystemCommand::SetVolume(next), cx);
+                }
+                SysRow::Brightness => {
+                    if let Some(cur) = self.sys_state.brightness {
+                        let next = (cur as i16 + step).clamp(0, 100) as u8;
+                        self.run_sys_cmd(glimmer_core::SystemCommand::SetBrightness(next), cx);
+                    }
+                }
+                _ => {}
+            },
+            "enter" | "space" => match rows[self.sys_index] {
+                SysRow::Volume => {
+                    self.run_sys_cmd(glimmer_core::SystemCommand::ToggleMute, cx);
+                }
+                SysRow::Brightness => {}
+                SysRow::Wifi => {
+                    let next = !self.sys_state.wifi.unwrap_or(false);
+                    self.run_sys_cmd(glimmer_core::SystemCommand::SetWifi(next), cx);
+                }
+                SysRow::Bluetooth => {
+                    let next = !self.sys_state.bluetooth.unwrap_or(false);
+                    self.run_sys_cmd(glimmer_core::SystemCommand::SetBluetooth(next), cx);
+                }
+                SysRow::DarkMode => {
+                    let next = !self.sys_state.dark_mode;
+                    self.run_sys_cmd(glimmer_core::SystemCommand::SetDarkMode(next), cx);
+                }
+                SysRow::Back => {
+                    self.set_pane(ActivePane::Launcher, window, cx);
+                }
+            },
+            _ => {}
+        }
+    }
+
+    fn animate_theme(&mut self, target_dark: bool, cx: &mut Context<Self>) {
+        self.theme_target_dark = Some(target_dark);
+        let target = if target_dark { 1.0_f32 } else { 0.0_f32 };
+        let current = self.theme_t.unwrap_or(target);
+        if (target - current).abs() < 0.005 {
+            self.theme_t = Some(target);
+            self.theme_anim_gen = self.theme_anim_gen.wrapping_add(1);
+            return;
+        }
+        self.theme_t = Some(current);
+        self.theme_anim_gen = self.theme_anim_gen.wrapping_add(1);
+        let my_gen = self.theme_anim_gen;
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(8))
+                    .await;
+                let keep_going = this
+                    .update(cx, |root, cx| {
+                        if root.theme_anim_gen != my_gen {
+                            return false;
+                        }
+                        let cur = root.theme_t.unwrap_or(target);
+                        let diff = target - cur;
+                        if diff.abs() < 0.005 {
+                            root.theme_t = Some(target);
+                            cx.notify();
+                            return false;
+                        }
+                        root.theme_t = Some(cur + diff * 0.20);
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn animate_sys_highlight(&mut self, cx: &mut Context<Self>) {
+        const SYS_ROW_STEP: f32 = 44.0; // h(42) + gap(2)
+        let target_y = self.sys_index as f32 * SYS_ROW_STEP;
+        if (target_y - self.sys_highlight_y).abs() < 0.35 {
+            self.sys_highlight_y = target_y;
+            self.sys_highlight_anim_gen = self.sys_highlight_anim_gen.wrapping_add(1);
+            return;
+        }
+        self.sys_highlight_anim_gen = self.sys_highlight_anim_gen.wrapping_add(1);
+        let my_gen = self.sys_highlight_anim_gen;
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(8))
+                    .await;
+                let keep_going = this
+                    .update(cx, |root, cx| {
+                        if root.sys_highlight_anim_gen != my_gen {
+                            return false;
+                        }
+                        let target = root.sys_index as f32 * SYS_ROW_STEP;
+                        let diff = target - root.sys_highlight_y;
+                        if diff.abs() < 0.35 {
+                            root.sys_highlight_y = target;
+                            cx.notify();
+                            return false;
+                        }
+                        root.sys_highlight_y += diff * 0.28;
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn animate_sys_sliders(&mut self, cx: &mut Context<Self>) {
+        self.sys_slider_anim_gen = self.sys_slider_anim_gen.wrapping_add(1);
+        let my_gen = self.sys_slider_anim_gen;
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(8))
+                    .await;
+                let keep_going = this
+                    .update(cx, |root, cx| {
+                        if root.sys_slider_anim_gen != my_gen {
+                            return false;
+                        }
+                        let tv = root.sys_state.volume as f32;
+                        let tb = root.sys_state.brightness.unwrap_or(0) as f32;
+                        let dv = tv - root.sys_vol_display;
+                        let db = tb - root.sys_bright_display;
+                        let mut moving = false;
+                        if dv.abs() < 0.2 {
+                            root.sys_vol_display = tv;
+                        } else {
+                            root.sys_vol_display += dv * 0.28;
+                            moving = true;
+                        }
+                        if db.abs() < 0.2 {
+                            root.sys_bright_display = tb;
+                        } else {
+                            root.sys_bright_display += db * 0.28;
+                            moving = true;
+                        }
+                        cx.notify();
+                        moving
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn run_sys_cmd(&mut self, cmd: glimmer_core::SystemCommand, cx: &mut Context<Self>) {
+        // Optimistic immediate UI update so sliders and toggles feel instant.
+        let status_msg = match cmd {
+            glimmer_core::SystemCommand::SetVolume(v) => {
+                self.sys_state.volume = v.min(100);
+                self.sys_state.muted = false;
+                self.animate_sys_sliders(cx);
+                format!("Volume set to {}%", v.min(100))
+            }
+            glimmer_core::SystemCommand::ToggleMute => {
+                self.sys_state.muted = !self.sys_state.muted;
+                if self.sys_state.muted {
+                    "Audio muted".into()
+                } else {
+                    "Audio unmuted".into()
+                }
+            }
+            glimmer_core::SystemCommand::SetBrightness(b) => {
+                self.sys_state.brightness = Some(b.min(100));
+                self.animate_sys_sliders(cx);
+                format!("Brightness set to {}%", b.min(100))
+            }
+            glimmer_core::SystemCommand::SetWifi(on) => {
+                self.sys_state.wifi = Some(on);
+                if on { "Wi-Fi turned on".into() } else { "Wi-Fi turned off".into() }
+            }
+            glimmer_core::SystemCommand::ToggleWifi => {
+                let on = !self.sys_state.wifi.unwrap_or(false);
+                self.sys_state.wifi = Some(on);
+                if on { "Wi-Fi turned on".into() } else { "Wi-Fi turned off".into() }
+            }
+            glimmer_core::SystemCommand::SetBluetooth(on) => {
+                self.sys_state.bluetooth = Some(on);
+                if on { "Bluetooth turned on".into() } else { "Bluetooth turned off".into() }
+            }
+            glimmer_core::SystemCommand::ToggleBluetooth => {
+                let on = !self.sys_state.bluetooth.unwrap_or(false);
+                self.sys_state.bluetooth = Some(on);
+                if on { "Bluetooth turned on".into() } else { "Bluetooth turned off".into() }
+            }
+            glimmer_core::SystemCommand::SetDarkMode(on) => {
+                self.sys_state.dark_mode = on;
+                self.dark_mode_override = Some(on);
+                if on { "Dark mode enabled".into() } else { "Dark mode disabled".into() }
+            }
+            glimmer_core::SystemCommand::ToggleDarkMode => {
+                let on = !self.sys_state.dark_mode;
+                self.sys_state.dark_mode = on;
+                self.dark_mode_override = Some(on);
+                if on { "Dark mode enabled".into() } else { "Dark mode disabled".into() }
+            }
+        };
+        self.status_message = Some(status_msg);
+        cx.notify();
+
+        // Execute OS backend asynchronously so the UI thread never stalls.
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { apply_command(cmd) })
+                .await;
+            if let Err(err) = result {
+                let _ = this.update(cx, |root, cx| {
+                    warn!("System control failed: {err}");
+                    root.status_message = Some(err);
+                    root.sys_state = read_system_state();
+                    root.animate_sys_sliders(cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn render_system_controls(
+        &self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let view = cx.entity().clone();
+        let active_idx = self.sys_index;
+        let row_selected_bg = rgba(lerp_rgb_to_rgba(
+            palette.bg_row_selected,
+            palette.bg_row_selected_blur,
+            self.blur_t,
+        ));
+        let track_bg = rgba(lerp_rgb_to_rgba(
+            palette.bg_keycap,
+            palette.bg_keycap_blur,
+            self.blur_t,
+        ));
+        let accent = rgb(Theme::ICON_SYS_BG);
+
+        let mut list = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .gap(px(2.0))
+            .px(px(8.0))
+            .pb(px(6.0))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(self.sys_highlight_y))
+                    .left(px(8.0))
+                    .right(px(8.0))
+                    .h(px(42.0))
+                    .rounded(px(8.0))
+                    .squircle()
+                    .bg(row_selected_bg),
+            );
+
+        for (ix, row) in SysRow::ALL.iter().copied().enumerate() {
+            let _focused = ix == active_idx;
+            let (title, subtitle) = match row {
+                SysRow::Volume => (
+                    "Volume",
+                    if self.sys_state.muted {
+                        "Muted · ←/→ Adjust · ↵ Unmute"
+                    } else {
+                        "←/→ Adjust · ↵ Mute"
+                    },
+                ),
+                SysRow::Brightness => (
+                    "Brightness",
+                    if self.sys_state.brightness.is_some() {
+                        "←/→ Adjust display backlight"
+                    } else {
+                        "No controllable backlight detected"
+                    },
+                ),
+                SysRow::Wifi => ("Wi-Fi", "Wireless networking · ↵ Toggle"),
+                SysRow::Bluetooth => ("Bluetooth", "Bluetooth radio · ↵ Toggle"),
+                SysRow::DarkMode => ("Dark Mode", "System appearance · ↵ Toggle"),
+                SysRow::Back => ("Back to Launcher", "Or press Esc at any time"),
+            };
+
+            let slider_el = |display_val: f32, target_val: u8, muted: bool, is_volume: bool, view_s: gpui::Entity<Self>| {
+                let pct = display_val.clamp(0.0, 100.0) / 100.0;
+                let track_w = 180.0_f32;
+                let fill_w = (track_w * pct).clamp(0.0, track_w);
+                let mut bar = div()
+                    .relative()
+                    .w(px(track_w))
+                    .h(px(8.0))
+                    .rounded(px(4.0))
+                    .bg(track_bg)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(px(fill_w))
+                            .rounded(px(4.0))
+                            .bg(if muted {
+                                rgb(palette.text_muted)
+                            } else {
+                                accent
+                            }),
+                    );
+                // Clickable 10-step hit segments along the slider bar.
+                let mut segments = div().absolute().inset_0().flex();
+                for step in 0..=10 {
+                    let v = (step * 10) as u8;
+                    let vs = view_s.clone();
+                    segments = segments.child(
+                        div().flex_1().h_full().cursor_pointer().on_mouse_down(
+                            gpui::MouseButton::Left,
+                            move |_, _, cx| {
+                                cx.stop_propagation();
+                                vs.update(cx, |this, cx| {
+                                    this.sys_index = ix;
+                                    this.animate_sys_highlight(cx);
+                                    let cmd = if is_volume {
+                                        glimmer_core::SystemCommand::SetVolume(v)
+                                    } else {
+                                        glimmer_core::SystemCommand::SetBrightness(v)
+                                    };
+                                    this.run_sys_cmd(cmd, cx);
+                                });
+                            },
+                        ),
+                    );
+                }
+                bar = bar.child(segments);
+
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(bar)
+                    .child(
+                        div()
+                            .w(px(36.0))
+                            .text_size(px(11.5))
+                            .text_color(if muted {
+                                rgb(palette.text_muted)
+                            } else {
+                                rgb(palette.text_primary)
+                            })
+                            .child(format!("{target_val}%")),
+                    )
+                    .into_any_element()
+            };
+
+            let toggle_el = |on: bool, available: bool| {
+                div()
+                    .px(px(8.0))
+                    .py(px(2.0))
+                    .rounded(px(5.0))
+                    .squircle()
+                    .bg(if on && available { accent } else { track_bg })
+                    .text_size(px(10.5))
+                    .text_color(if !available {
+                        rgb(palette.text_muted)
+                    } else if on {
+                        rgb(Theme::ICON_TEXT)
+                    } else {
+                        rgb(palette.text_secondary)
+                    })
+                    .child(if !available {
+                        "N/A"
+                    } else if on {
+                        "ON"
+                    } else {
+                        "OFF"
+                    })
+                    .into_any_element()
+            };
+
+            let right_control = match row {
+                SysRow::Volume => slider_el(
+                    self.sys_vol_display,
+                    self.sys_state.volume,
+                    self.sys_state.muted,
+                    true,
+                    view.clone(),
+                ),
+                SysRow::Brightness => match self.sys_state.brightness {
+                    Some(val) => slider_el(self.sys_bright_display, val, false, false, view.clone()),
+                    None => div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(palette.text_muted))
+                        .child("Unavailable")
+                        .into_any_element(),
+                },
+                SysRow::Wifi => toggle_el(
+                    self.sys_state.wifi.unwrap_or(false),
+                    self.sys_state.wifi.is_some(),
+                ),
+                SysRow::Bluetooth => toggle_el(
+                    self.sys_state.bluetooth.unwrap_or(false),
+                    self.sys_state.bluetooth.is_some(),
+                ),
+                SysRow::DarkMode => toggle_el(self.sys_state.dark_mode, true),
+                SysRow::Back => div()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .squircle()
+                    .bg(track_bg)
+                    .text_size(px(10.5))
+                    .text_color(rgb(palette.text_secondary))
+                    .child("Esc")
+                    .into_any_element(),
+            };
+
+            let view_row = view.clone();
+            list = list.child(
+                div()
+                    .id(("sys-row", ix))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .w_full()
+                    .h(px(42.0))
+                    .px(px(12.0))
+                    .rounded(px(8.0))
+                    .squircle()
+                    .cursor_pointer()
+                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        view_row.update(cx, |this, cx| {
+                            this.sys_index = ix;
+                            this.animate_sys_highlight(cx);
+                            match row {
+                                SysRow::Volume => {
+                                    this.run_sys_cmd(glimmer_core::SystemCommand::ToggleMute, cx);
+                                }
+                                SysRow::Brightness => {}
+                                SysRow::Wifi => {
+                                    let next = !this.sys_state.wifi.unwrap_or(false);
+                                    this.run_sys_cmd(
+                                        glimmer_core::SystemCommand::SetWifi(next),
+                                        cx,
+                                    );
+                                }
+                                SysRow::Bluetooth => {
+                                    let next = !this.sys_state.bluetooth.unwrap_or(false);
+                                    this.run_sys_cmd(
+                                        glimmer_core::SystemCommand::SetBluetooth(next),
+                                        cx,
+                                    );
+                                }
+                                SysRow::DarkMode => {
+                                    let next = !this.sys_state.dark_mode;
+                                    this.run_sys_cmd(
+                                        glimmer_core::SystemCommand::SetDarkMode(next),
+                                        cx,
+                                    );
+                                }
+                                SysRow::Back => {
+                                    this.set_pane(ActivePane::Launcher, window, cx);
+                                }
+                            }
+                        });
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(rgb(palette.text_primary))
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(palette.text_muted))
+                                    .child(subtitle),
+                            ),
+                    )
+                    .child(right_control),
+            );
+        }
+
+        let footer_msg = self
+            .status_message
+            .clone()
+            .unwrap_or_else(|| "↑/↓ Navigate · ←/→ Slide · ↵ Toggle · Esc Back".into());
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_between()
+                    .px(px(16.0))
+                    .h(px(Theme::SEARCH_BAR_HEIGHT))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .rounded(px(6.0))
+                                    .squircle()
+                                    .bg(accent)
+                                    .child(
+                                        svg()
+                                            .path(GlimmerAssets::SLIDERS)
+                                            .w(px(14.0))
+                                            .h(px(14.0))
+                                            .text_color(rgb(Theme::ICON_TEXT)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(15.0))
+                                    .text_color(rgb(palette.text_primary))
+                                    .child("System Controls"),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(18.0))
+                    .pb(px(4.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(palette.text_secondary))
+                    .child("Controls"),
+            )
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_between()
+                    .px(px(16.0))
+                    .pt(px(6.0))
+                    .pb(px(10.0))
+                    .h(px(52.0))
+                    .text_size(px(11.5))
+                    .text_color(rgb(palette.text_muted))
+                    .child(footer_msg)
+                    .child(keycap("Esc", self.blur_t, palette)),
+            )
+    }
+}
+
 impl Focusable for GlimmerRoot {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -2961,7 +3849,24 @@ impl Render for GlimmerRoot {
             window.set_background_appearance(WindowBackgroundAppearance::Transparent);
             self.blur_appearance_active = false;
         }
-        let palette = Theme::resolve(self.config.theme, window.appearance());
+        let effective_mode = match (self.config.theme, self.dark_mode_override) {
+            (glimmer_core::ThemeMode::System, Some(true)) => glimmer_core::ThemeMode::Dark,
+            (glimmer_core::ThemeMode::System, Some(false)) => glimmer_core::ThemeMode::Light,
+            (mode, _) => mode,
+        };
+        let target_is_dark = Theme::resolve(effective_mode, window.appearance()).bg_window
+            == Palette::dark().bg_window;
+        if self.theme_t.is_none() {
+            self.theme_t = Some(if target_is_dark { 1.0 } else { 0.0 });
+            self.theme_target_dark = Some(target_is_dark);
+        } else if self.theme_target_dark != Some(target_is_dark) {
+            self.animate_theme(target_is_dark, cx);
+        }
+        let palette = Palette::lerp(
+            Palette::light(),
+            Palette::dark(),
+            self.theme_t.unwrap_or(if target_is_dark { 1.0 } else { 0.0 }),
+        );
         let card_height = self.window_height.clamp(Theme::SEARCH_BAR_HEIGHT, Theme::WINDOW_HEIGHT);
         if self.config.blur {
             // Wait a couple frames so Wayland/Mutter commits the centered full-height
@@ -3004,6 +3909,9 @@ impl Render for GlimmerRoot {
             .child(match self.pane {
                 ActivePane::Launcher => self.render_launcher(palette, cx).into_any_element(),
                 ActivePane::Settings => self.render_settings(palette, cx).into_any_element(),
+                ActivePane::SystemControls => {
+                    self.render_system_controls(palette, cx).into_any_element()
+                }
             })
             .child(
                 canvas(
