@@ -1,4 +1,5 @@
 use crate::assets::GlimmerAssets;
+use crate::calc::CalculatorProvider;
 use crate::hotkey::HotkeyManager;
 use crate::theme::{Palette, Theme, lerp_rgb_to_rgba, lerp_rgba};
 use glimmer_apps::AppSearchProvider;
@@ -22,9 +23,10 @@ use std::time::Duration;
 use tracing::{info, warn};
 
 const LAUNCHER_ROW_HEIGHT: f32 = 36.0;
-const SETTINGS_ROW_HEIGHT: f32 = 44.0;
-const SETTINGS_ROW_GAP: f32 = 3.0;
-const SETTINGS_PAD_TOP: f32 = 6.0;
+const SETTINGS_ROW_HEIGHT: f32 = LAUNCHER_ROW_HEIGHT;
+const SETTINGS_ROW_GAP: f32 = 2.0;
+const SETTINGS_PAD_TOP: f32 = 0.0;
+const SETTINGS_LIST_PAD_X: f32 = 8.0;
 const ACTIONS_MENU_ROW_HEIGHT: f32 = 30.0;
 const ACTIONS_MENU_ROW_GAP: f32 = 2.0;
 const ACTIONS_MENU_PAD: f32 = 5.0;
@@ -44,6 +46,73 @@ pub enum ActivePane {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    Settings,
+    Plugins,
+}
+
+impl SettingsTab {
+    fn all() -> &'static [Self] {
+        &[Self::Settings, Self::Plugins]
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Settings => "Settings",
+            Self::Plugins => "Plugins",
+        }
+    }
+
+    fn toggle(self) -> Self {
+        match self {
+            Self::Settings => Self::Plugins,
+            Self::Plugins => Self::Settings,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActivePluginFilter {
+    Apps,
+    Files,
+    Calc,
+}
+
+impl ActivePluginFilter {
+    fn provider_id(self) -> &'static str {
+        match self {
+            Self::Apps => "apps",
+            Self::Files => "files",
+            Self::Calc => "calc",
+        }
+    }
+
+    fn section_label(self) -> &'static str {
+        match self {
+            Self::Apps => "Apps",
+            Self::Files => "Files",
+            Self::Calc => "Calculator",
+        }
+    }
+
+    fn placeholder(self) -> &'static str {
+        match self {
+            Self::Apps => "Search apps...",
+            Self::Files => "Search files...",
+            Self::Calc => "Enter a math expression...",
+        }
+    }
+
+    fn accent_bg(self) -> u32 {
+        match self {
+            Self::Apps => Theme::ICON_APP_BG,
+            Self::Files => Theme::ICON_DIR_BG,
+            Self::Calc => Theme::ICON_CALC_BG,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsRow {
     Hotkey,
     ConfigureOsShortcut,
@@ -53,37 +122,50 @@ enum SettingsRow {
     StartInTray,
     Blur,
     Theme,
+    AppSearch,
+    FileSearch,
+    Calculator,
     Back,
 }
 
 impl SettingsRow {
-    fn all() -> &'static [Self] {
-        #[cfg(target_os = "linux")]
-        {
-            &[
-                Self::Hotkey,
-                Self::ConfigureOsShortcut,
-                Self::SearchRoots,
-                Self::ShowHidden,
-                Self::MaxResults,
-                Self::StartInTray,
-                Self::Blur,
-                Self::Theme,
+    fn for_tab(tab: SettingsTab) -> &'static [Self] {
+        match tab {
+            SettingsTab::Settings => {
+                #[cfg(target_os = "linux")]
+                {
+                    &[
+                        Self::Hotkey,
+                        Self::ConfigureOsShortcut,
+                        Self::SearchRoots,
+                        Self::ShowHidden,
+                        Self::MaxResults,
+                        Self::StartInTray,
+                        Self::Blur,
+                        Self::Theme,
+                        Self::Back,
+                    ]
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    &[
+                        Self::Hotkey,
+                        Self::SearchRoots,
+                        Self::ShowHidden,
+                        Self::MaxResults,
+                        Self::StartInTray,
+                        Self::Blur,
+                        Self::Theme,
+                        Self::Back,
+                    ]
+                }
+            }
+            SettingsTab::Plugins => &[
+                Self::AppSearch,
+                Self::FileSearch,
+                Self::Calculator,
                 Self::Back,
-            ]
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            &[
-                Self::Hotkey,
-                Self::SearchRoots,
-                Self::ShowHidden,
-                Self::MaxResults,
-                Self::StartInTray,
-                Self::Blur,
-                Self::Theme,
-                Self::Back,
-            ]
+            ],
         }
     }
 }
@@ -97,10 +179,13 @@ pub struct GlimmerRoot {
     registry: Arc<ProviderRegistry>,
     apps_provider: Arc<AppSearchProvider>,
     files_provider: Arc<FileSearchProvider>,
+    calc_provider: Arc<CalculatorProvider>,
     hotkey_manager: Arc<HotkeyManager>,
 
     // Launcher state
     query: String,
+    query_cursor: usize,
+    active_filter: Option<ActivePluginFilter>,
     results: Vec<SearchItem>,
     selected_index: usize,
     launcher_scroll: UniformListScrollHandle,
@@ -120,6 +205,8 @@ pub struct GlimmerRoot {
     blur_appearance_active: bool,
 
     // Settings state
+    settings_tab: SettingsTab,
+    settings_tabs_focused: bool,
     settings_index: usize,
     settings_scroll: ScrollHandle,
     settings_highlight_y: f32,
@@ -127,6 +214,8 @@ pub struct GlimmerRoot {
     recording_hotkey: bool,
     adding_root: bool,
     new_root_input: String,
+    editing_shortcut: Option<ActivePluginFilter>,
+    shortcut_input: String,
     os_shortcut_label: Option<String>,
     status_message: Option<String>,
 }
@@ -138,6 +227,7 @@ impl GlimmerRoot {
         registry: Arc<ProviderRegistry>,
         apps_provider: Arc<AppSearchProvider>,
         files_provider: Arc<FileSearchProvider>,
+        calc_provider: Arc<CalculatorProvider>,
         hotkey_manager: Arc<HotkeyManager>,
         os_shortcut_label: Option<String>,
         status_message: Option<String>,
@@ -152,8 +242,11 @@ impl GlimmerRoot {
             registry,
             apps_provider,
             files_provider,
+            calc_provider,
             hotkey_manager,
             query: String::new(),
+            query_cursor: 0,
+            active_filter: None,
             results: Vec::new(),
             selected_index: 0,
             launcher_scroll: UniformListScrollHandle::new(),
@@ -176,6 +269,8 @@ impl GlimmerRoot {
             blur_appearance_active: initial_blur,
 
             // Settings state
+            settings_tab: SettingsTab::Settings,
+            settings_tabs_focused: false,
             settings_index: 0,
             settings_scroll: ScrollHandle::new(),
             settings_highlight_y: SETTINGS_PAD_TOP,
@@ -183,6 +278,8 @@ impl GlimmerRoot {
             recording_hotkey: false,
             adding_root: false,
             new_root_input: String::new(),
+            editing_shortcut: None,
+            shortcut_input: String::new(),
             os_shortcut_label,
             status_message,
         };
@@ -194,10 +291,23 @@ impl GlimmerRoot {
         self.pane = pane;
         self.recording_hotkey = false;
         self.adding_root = false;
+        self.editing_shortcut = None;
+        self.shortcut_input.clear();
+        self.settings_tabs_focused = false;
         self.actions_menu_open = false;
         self.actions_menu_index = 0;
         self.hotkey_manager.set_paused(false);
         if pane == ActivePane::Launcher {
+            if let Some(filter) = self.active_filter {
+                let still_enabled = match filter {
+                    ActivePluginFilter::Apps => self.config.apps_enabled,
+                    ActivePluginFilter::Files => self.config.files_enabled,
+                    ActivePluginFilter::Calc => self.config.calc_enabled,
+                };
+                if !still_enabled {
+                    self.active_filter = None;
+                }
+            }
             self.refresh_results();
             self.highlight_y = self.selected_index as f32 * LAUNCHER_ROW_HEIGHT;
             self.highlight_anim_gen += 1;
@@ -208,6 +318,57 @@ impl GlimmerRoot {
         self.animate_window_height(window, cx);
         window.focus(&self.focus_handle, cx);
         cx.notify();
+    }
+
+    fn switch_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        if self.settings_tab == tab {
+            return;
+        }
+        self.settings_tab = tab;
+        self.settings_index = 0;
+        self.recording_hotkey = false;
+        self.adding_root = false;
+        self.editing_shortcut = None;
+        self.shortcut_input.clear();
+        self.hotkey_manager.set_paused(false);
+        self.settings_scroll.scroll_to_item(0);
+        self.settings_highlight_y = settings_row_top(0);
+        self.settings_highlight_anim_gen = self.settings_highlight_anim_gen.wrapping_add(1);
+        cx.notify();
+    }
+
+    fn active_filter_shortcut(&self, filter: ActivePluginFilter) -> &str {
+        match filter {
+            ActivePluginFilter::Apps => &self.config.apps_shortcut,
+            ActivePluginFilter::Files => &self.config.files_shortcut,
+            ActivePluginFilter::Calc => &self.config.calc_shortcut,
+        }
+    }
+
+    fn match_plugin_shortcut(&self, text: &str) -> Option<ActivePluginFilter> {
+        let needle = text.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        if self.config.apps_enabled {
+            let shortcut = self.config.apps_shortcut.trim();
+            if !shortcut.is_empty() && needle.eq_ignore_ascii_case(shortcut) {
+                return Some(ActivePluginFilter::Apps);
+            }
+        }
+        if self.config.files_enabled {
+            let shortcut = self.config.files_shortcut.trim();
+            if !shortcut.is_empty() && needle.eq_ignore_ascii_case(shortcut) {
+                return Some(ActivePluginFilter::Files);
+            }
+        }
+        if self.config.calc_enabled {
+            let shortcut = self.config.calc_shortcut.trim();
+            if !shortcut.is_empty() && needle.eq_ignore_ascii_case(shortcut) {
+                return Some(ActivePluginFilter::Calc);
+            }
+        }
+        None
     }
 
     pub fn set_os_shortcut_label(&mut self, label: String, cx: &mut Context<Self>) {
@@ -271,17 +432,20 @@ impl GlimmerRoot {
         match self.pane {
             ActivePane::Settings => Theme::WINDOW_HEIGHT,
             ActivePane::Launcher => {
-                if self.query.trim().is_empty() {
+                // Footer bar is pt(6) + pill(36) + pb(10) = 52px, plus ~2px outer border.
+                const FOOTER_HEIGHT: f32 = 54.0;
+                const SECTION_LABEL_HEIGHT: f32 = 22.0;
+                if self.active_filter.is_none() && self.query.trim().is_empty() {
                     Theme::SEARCH_BAR_HEIGHT
                 } else if self.results.is_empty() {
-                    Theme::SEARCH_BAR_HEIGHT + 22.0 + 56.0 + 42.0
+                    Theme::SEARCH_BAR_HEIGHT + SECTION_LABEL_HEIGHT + 56.0 + FOOTER_HEIGHT
                 } else {
-                    let visible_rows = self.results.len().min(8) as f32;
+                    let visible_rows = self.results.len().clamp(1, 8) as f32;
                     (Theme::SEARCH_BAR_HEIGHT
-                        + 22.0
+                        + SECTION_LABEL_HEIGHT
                         + visible_rows * LAUNCHER_ROW_HEIGHT
-                        + 8.0
-                        + 42.0)
+                        + 6.0
+                        + FOOTER_HEIGHT)
                         .min(Theme::WINDOW_HEIGHT)
                 }
             }
@@ -476,7 +640,22 @@ impl GlimmerRoot {
 
     fn refresh_results(&mut self) {
         let q = Query::new(self.query.clone(), self.config.max_results);
-        self.results = self.registry.search(&q);
+        let filter = self.active_filter;
+        if filter == Some(ActivePluginFilter::Calc) {
+            self.results = self.calc_provider.search_explicit(&q);
+        } else {
+            let apps_enabled = self.config.apps_enabled;
+            let files_enabled = self.config.files_enabled;
+            let calc_enabled = self.config.calc_enabled;
+            self.results = self.registry.search_filtered(&q, |id| match filter {
+                Some(f) => id == f.provider_id(),
+                None => {
+                    (id != "apps" || apps_enabled)
+                        && (id != "files" || files_enabled)
+                        && (id != "calc" || calc_enabled)
+                }
+            });
+        }
         if self.results.is_empty() {
             self.selected_index = 0;
         } else if self.selected_index >= self.results.len() {
@@ -533,6 +712,11 @@ impl GlimmerRoot {
             Action::CopyToClipboard(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 self.status_message = Some("Copied path to clipboard".into());
+                cx.notify();
+            }
+            Action::CopyResult(text) => {
+                self.status_message = Some(format!("Copied {text} to clipboard"));
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
                 cx.notify();
             }
             Action::OpenSettings => {
@@ -691,39 +875,114 @@ impl GlimmerRoot {
                     && let Some(act) = item
                         .actions
                         .iter()
-                        .find(|a| matches!(a, Action::CopyToClipboard(_)))
+                        .find(|a| matches!(a, Action::CopyToClipboard(_) | Action::CopyResult(_)))
                         .cloned()
                 {
                     self.execute_action(act, window, cx);
                 }
             }
-            "backspace" => {
-                if mods.control {
-                    self.query.clear();
-                } else {
-                    self.query.pop();
+            "left" => {
+                if self.query_cursor > 0 {
+                    self.query_cursor = if mods.control {
+                        self.prev_word_boundary(self.query_cursor)
+                    } else {
+                        self.prev_char_boundary(self.query_cursor)
+                    };
+                    cx.notify();
                 }
-                self.selected_index = 0;
-                self.snap_launcher_highlight();
-                self.refresh_results();
-                self.launcher_scroll.scroll_to_item(0, ScrollStrategy::Top);
-                self.animate_window_height(window, cx);
-                cx.notify();
+            }
+            "right" => {
+                if self.query_cursor < self.query.len() {
+                    self.query_cursor = if mods.control {
+                        self.next_word_boundary(self.query_cursor)
+                    } else {
+                        self.next_char_boundary(self.query_cursor)
+                    };
+                    cx.notify();
+                }
+            }
+            "home" => {
+                if self.query_cursor != 0 {
+                    self.query_cursor = 0;
+                    cx.notify();
+                }
+            }
+            "end" => {
+                if self.query_cursor != self.query.len() {
+                    self.query_cursor = self.query.len();
+                    cx.notify();
+                }
+            }
+            "backspace" => {
+                let mut changed = false;
+                if self.query.is_empty() && self.active_filter.is_some() {
+                    self.active_filter = None;
+                    changed = true;
+                } else if self.query_cursor > 0 {
+                    let start = if mods.control {
+                        self.prev_word_boundary(self.query_cursor)
+                    } else {
+                        self.prev_char_boundary(self.query_cursor)
+                    };
+                    self.query.drain(start..self.query_cursor);
+                    self.query_cursor = start;
+                    changed = true;
+                }
+                if changed {
+                    self.selected_index = 0;
+                    self.snap_launcher_highlight();
+                    self.refresh_results();
+                    self.launcher_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    self.animate_window_height(window, cx);
+                    cx.notify();
+                }
+            }
+            "delete" => {
+                if self.query_cursor < self.query.len() {
+                    let end = if mods.control {
+                        self.next_word_boundary(self.query_cursor)
+                    } else {
+                        self.next_char_boundary(self.query_cursor)
+                    };
+                    self.query.drain(self.query_cursor..end);
+                    self.selected_index = 0;
+                    self.snap_launcher_highlight();
+                    self.refresh_results();
+                    self.launcher_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    self.animate_window_height(window, cx);
+                    cx.notify();
+                }
             }
             _ => {
                 if !mods.control && !mods.alt && !mods.platform {
-                    if let Some(ch) = event.keystroke.key_char.as_deref() {
-                        if !ch.is_empty() && !ch.chars().any(|c| c.is_control()) {
-                            self.query.push_str(ch);
-                            self.selected_index = 0;
-                            self.snap_launcher_highlight();
-                            self.refresh_results();
-                            self.launcher_scroll.scroll_to_item(0, ScrollStrategy::Top);
-                            self.animate_window_height(window, cx);
-                            cx.notify();
+                    let typed = event
+                        .keystroke
+                        .key_char
+                        .as_deref()
+                        .filter(|ch| !ch.is_empty() && !ch.chars().any(|c| c.is_control()))
+                        .or_else(|| {
+                            if key == "space" {
+                                Some(" ")
+                            } else if key.len() == 1 {
+                                Some(key)
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some(ch) = typed {
+                        if ch == " "
+                            && self.active_filter.is_none()
+                            && self.query_cursor == self.query.len()
+                            && let Some(filter) = self.match_plugin_shortcut(&self.query)
+                        {
+                            self.active_filter = Some(filter);
+                            self.query.clear();
+                            self.query_cursor = 0;
+                        } else {
+                            let pos = self.query_cursor.min(self.query.len());
+                            self.query.insert_str(pos, ch);
+                            self.query_cursor = pos + ch.len();
                         }
-                    } else if key.len() == 1 {
-                        self.query.push_str(key);
                         self.selected_index = 0;
                         self.snap_launcher_highlight();
                         self.refresh_results();
@@ -836,37 +1095,116 @@ impl GlimmerRoot {
             return;
         }
 
-        let rows = SettingsRow::all();
+        if let Some(filter) = self.editing_shortcut {
+            match key {
+                "escape" => {
+                    self.editing_shortcut = None;
+                    self.shortcut_input.clear();
+                    self.status_message = Some("Shortcut editing cancelled".into());
+                    cx.notify();
+                }
+                "enter" => {
+                    let trimmed = self.shortcut_input.trim().to_lowercase();
+                    if trimmed.is_empty() {
+                        self.status_message = Some("Shortcut cannot be empty".into());
+                    } else {
+                        match filter {
+                            ActivePluginFilter::Apps => {
+                                self.config.apps_shortcut = trimmed.clone();
+                                self.status_message =
+                                    Some(format!("App search shortcut set to \"{trimmed}\""));
+                            }
+                            ActivePluginFilter::Files => {
+                                self.config.files_shortcut = trimmed.clone();
+                                self.status_message =
+                                    Some(format!("File search shortcut set to \"{trimmed}\""));
+                            }
+                            ActivePluginFilter::Calc => {
+                                self.config.calc_shortcut = trimmed.clone();
+                                self.status_message =
+                                    Some(format!("Calculator shortcut set to \"{trimmed}\""));
+                            }
+                        }
+                        self.save_config();
+                        self.editing_shortcut = None;
+                        self.shortcut_input.clear();
+                    }
+                    cx.notify();
+                }
+                "backspace" => {
+                    self.shortcut_input.pop();
+                    cx.notify();
+                }
+                "space" => {}
+                _ => {
+                    if !mods.control && !mods.alt && !mods.platform {
+                        if let Some(ch) = event.keystroke.key_char.as_deref() {
+                            if !ch.is_empty()
+                                && !ch.chars().any(|c| c.is_control() || c.is_whitespace())
+                            {
+                                self.shortcut_input.push_str(ch);
+                                cx.notify();
+                            }
+                        } else if key.len() == 1 && !key.chars().any(|c| c.is_whitespace()) {
+                            self.shortcut_input.push_str(key);
+                            cx.notify();
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        let rows = SettingsRow::for_tab(self.settings_tab);
+        if key == "tab" {
+            self.switch_settings_tab(self.settings_tab.toggle(), cx);
+            return;
+        }
+
+        if self.settings_tabs_focused {
+            match key {
+                "escape" => {
+                    self.set_pane(ActivePane::Launcher, window, cx);
+                }
+                "left" | "right" => {
+                    self.switch_settings_tab(self.settings_tab.toggle(), cx);
+                }
+                "down" | "enter" | "space" => {
+                    self.settings_tabs_focused = false;
+                    self.settings_index = 0;
+                    self.settings_scroll.scroll_to_item(0);
+                    self.animate_settings_highlight(cx);
+                    cx.notify();
+                }
+                "up" => {
+                    self.settings_tabs_focused = false;
+                    self.settings_index = rows.len() - 1;
+                    self.settings_scroll.scroll_to_item(self.settings_index);
+                    self.animate_settings_highlight(cx);
+                    cx.notify();
+                }
+                _ => {}
+            }
+            return;
+        }
+
         match key {
             "escape" => {
                 self.set_pane(ActivePane::Launcher, window, cx);
             }
             "up" => {
-                self.settings_index = if self.settings_index == 0 {
-                    rows.len() - 1
+                if self.settings_index == 0 {
+                    self.settings_tabs_focused = true;
+                    cx.notify();
                 } else {
-                    self.settings_index - 1
-                };
-                self.settings_scroll.scroll_to_item(self.settings_index);
-                self.animate_settings_highlight(cx);
-                cx.notify();
+                    self.settings_index -= 1;
+                    self.settings_scroll.scroll_to_item(self.settings_index);
+                    self.animate_settings_highlight(cx);
+                    cx.notify();
+                }
             }
             "down" => {
                 self.settings_index = (self.settings_index + 1) % rows.len();
-                self.settings_scroll.scroll_to_item(self.settings_index);
-                self.animate_settings_highlight(cx);
-                cx.notify();
-            }
-            "tab" => {
-                if mods.shift {
-                    self.settings_index = if self.settings_index == 0 {
-                        rows.len() - 1
-                    } else {
-                        self.settings_index - 1
-                    };
-                } else {
-                    self.settings_index = (self.settings_index + 1) % rows.len();
-                }
                 self.settings_scroll.scroll_to_item(self.settings_index);
                 self.animate_settings_highlight(cx);
                 cx.notify();
@@ -883,6 +1221,15 @@ impl GlimmerRoot {
                         self.save_config();
                         cx.notify();
                     }
+                    SettingsRow::AppSearch => {
+                        self.start_editing_shortcut(ActivePluginFilter::Apps, cx);
+                    }
+                    SettingsRow::FileSearch => {
+                        self.start_editing_shortcut(ActivePluginFilter::Files, cx);
+                    }
+                    SettingsRow::Calculator => {
+                        self.start_editing_shortcut(ActivePluginFilter::Calc, cx);
+                    }
                     _ => {}
                 }
             }
@@ -897,6 +1244,15 @@ impl GlimmerRoot {
                         self.config.theme = self.config.theme.next();
                         self.save_config();
                         cx.notify();
+                    }
+                    SettingsRow::AppSearch => {
+                        self.start_editing_shortcut(ActivePluginFilter::Apps, cx);
+                    }
+                    SettingsRow::FileSearch => {
+                        self.start_editing_shortcut(ActivePluginFilter::Files, cx);
+                    }
+                    SettingsRow::Calculator => {
+                        self.start_editing_shortcut(ActivePluginFilter::Calc, cx);
                     }
                     _ => {}
                 }
@@ -988,10 +1344,106 @@ impl GlimmerRoot {
                 self.save_config();
                 cx.notify();
             }
+            SettingsRow::AppSearch => {
+                self.config.apps_enabled = !self.config.apps_enabled;
+                if !self.config.apps_enabled && self.active_filter == Some(ActivePluginFilter::Apps)
+                {
+                    self.active_filter = None;
+                }
+                self.status_message = Some(if self.config.apps_enabled {
+                    "App search enabled".into()
+                } else {
+                    "App search disabled".into()
+                });
+                self.save_config();
+                cx.notify();
+            }
+            SettingsRow::FileSearch => {
+                self.config.files_enabled = !self.config.files_enabled;
+                if !self.config.files_enabled
+                    && self.active_filter == Some(ActivePluginFilter::Files)
+                {
+                    self.active_filter = None;
+                }
+                self.status_message = Some(if self.config.files_enabled {
+                    "File search enabled".into()
+                } else {
+                    "File search disabled".into()
+                });
+                self.save_config();
+                cx.notify();
+            }
+            SettingsRow::Calculator => {
+                self.config.calc_enabled = !self.config.calc_enabled;
+                if !self.config.calc_enabled
+                    && self.active_filter == Some(ActivePluginFilter::Calc)
+                {
+                    self.active_filter = None;
+                }
+                self.status_message = Some(if self.config.calc_enabled {
+                    "Calculator enabled".into()
+                } else {
+                    "Calculator disabled".into()
+                });
+                self.save_config();
+                cx.notify();
+            }
             SettingsRow::Back => {
                 self.set_pane(ActivePane::Launcher, window, cx);
             }
         }
+    }
+
+    fn start_editing_shortcut(&mut self, filter: ActivePluginFilter, cx: &mut Context<Self>) {
+        self.editing_shortcut = Some(filter);
+        self.shortcut_input = self.active_filter_shortcut(filter).to_string();
+        self.status_message = Some("Type shortcut keyword (Enter to save, Esc to cancel)".into());
+        cx.notify();
+    }
+
+    fn prev_char_boundary(&self, pos: usize) -> usize {
+        let mut p = pos.min(self.query.len());
+        while p > 0 {
+            p -= 1;
+            if self.query.is_char_boundary(p) {
+                return p;
+            }
+        }
+        0
+    }
+
+    fn next_char_boundary(&self, pos: usize) -> usize {
+        let len = self.query.len();
+        let mut p = pos.min(len);
+        while p < len {
+            p += 1;
+            if self.query.is_char_boundary(p) {
+                return p;
+            }
+        }
+        len
+    }
+
+    fn prev_word_boundary(&self, pos: usize) -> usize {
+        let before = &self.query[..pos.min(self.query.len())];
+        let trimmed_end = before.trim_end_matches(|c: char| c.is_whitespace()).len();
+        before[..trimmed_end]
+            .rfind(|c: char| c.is_whitespace())
+            .map(|i| i + before[i..].chars().next().map_or(1, char::len_utf8))
+            .unwrap_or(0)
+    }
+
+    fn next_word_boundary(&self, pos: usize) -> usize {
+        let start = pos.min(self.query.len());
+        let after = &self.query[start..];
+        let skipped_ws = after
+            .find(|c: char| !c.is_whitespace())
+            .unwrap_or(after.len());
+        let rest = &after[skipped_ws..];
+        let word_len = rest
+            .find(|c: char| c.is_whitespace())
+            .unwrap_or(rest.len());
+        start + skipped_ws + word_len
     }
 
     fn render_launcher(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1000,7 +1452,77 @@ impl GlimmerRoot {
         let selected_index = self.selected_index;
         let view = cx.entity().clone();
 
-        let query_display = if self.query.is_empty() {
+        let query_display = if let Some(filter) = self.active_filter {
+            let chip_label = self.active_filter_shortcut(filter).to_string();
+            let chip = div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .px(px(8.0))
+                .h(px(26.0))
+                .rounded(px(6.0))
+                .squircle()
+                .bg(rgb(filter.accent_bg()))
+                .text_size(px(14.0))
+                .text_color(rgb(Theme::ICON_TEXT))
+                .child(chip_label);
+
+            if self.query.is_empty() {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(chip)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .w(px(1.5))
+                                    .h(px(18.0))
+                                    .bg(rgb(palette.text_secondary))
+                                    .rounded(px(1.0)),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(palette.text_muted))
+                                    .child(filter.placeholder()),
+                            ),
+                    )
+            } else {
+                let cursor = self.query_cursor.min(self.query.len());
+                let (before, after) = self.query.split_at(cursor);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(chip)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_color(rgb(palette.text_primary))
+                                    .child(before.to_string()),
+                            )
+                            .child(
+                                div()
+                                    .w(px(1.5))
+                                    .h(px(18.0))
+                                    .bg(rgb(palette.text_secondary))
+                                    .rounded(px(1.0)),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(palette.text_primary))
+                                    .child(after.to_string()),
+                            ),
+                    )
+            }
+        } else if self.query.is_empty() {
             div()
                 .flex()
                 .items_center()
@@ -1018,14 +1540,15 @@ impl GlimmerRoot {
                         .child("Search files and commands..."),
                 )
         } else {
+            let cursor = self.query_cursor.min(self.query.len());
+            let (before, after) = self.query.split_at(cursor);
             div()
                 .flex()
                 .items_center()
-                .gap(px(2.0))
                 .child(
                     div()
                         .text_color(rgb(palette.text_primary))
-                        .child(self.query.clone()),
+                        .child(before.to_string()),
                 )
                 .child(
                     div()
@@ -1033,6 +1556,11 @@ impl GlimmerRoot {
                         .h(px(18.0))
                         .bg(rgb(palette.text_secondary))
                         .rounded(px(1.0)),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(palette.text_primary))
+                        .child(after.to_string()),
                 )
         };
 
@@ -1108,6 +1636,9 @@ impl GlimmerRoot {
                             }
                             ItemIcon::Command("cmd:reindex") => {
                                 (GlimmerAssets::REFRESH, Theme::ICON_CMD_BG, "Command", None)
+                            }
+                            ItemIcon::Command("cmd:calc") => {
+                                (GlimmerAssets::CALCULATOR, Theme::ICON_CALC_BG, "Calc", None)
                             }
                             ItemIcon::Command(_) => {
                                 (GlimmerAssets::REFRESH, Theme::ICON_CMD_BG, "Command", None)
@@ -1225,10 +1756,35 @@ impl GlimmerRoot {
                 .justify_center()
                 .text_size(px(13.0))
                 .text_color(rgb(palette.text_muted))
-                .child(if self.query.is_empty() {
-                    "Start typing to search files..."
-                } else {
-                    "No matching files or commands"
+                .child(match self.active_filter {
+                    Some(ActivePluginFilter::Apps) => {
+                        if self.query.is_empty() {
+                            "Start typing to search apps..."
+                        } else {
+                            "No matching apps"
+                        }
+                    }
+                    Some(ActivePluginFilter::Files) => {
+                        if self.query.is_empty() {
+                            "Start typing to search files..."
+                        } else {
+                            "No matching files"
+                        }
+                    }
+                    Some(ActivePluginFilter::Calc) => {
+                        if self.query.is_empty() {
+                            "Enter a math expression (e.g. 2 + 2, sqrt(81), 15%)"
+                        } else {
+                            "Could not evaluate expression"
+                        }
+                    }
+                    None => {
+                        if self.query.is_empty() {
+                            "Start typing to search files..."
+                        } else {
+                            "No matching files or commands"
+                        }
+                    }
                 })
                 .into_any_element()
         } else {
@@ -1256,7 +1812,11 @@ impl GlimmerRoot {
         let actions_menu_open = self.actions_menu_open && has_actions;
         let actions_menu_index = self.actions_menu_index;
 
-        let show_results = !self.query.trim().is_empty();
+        let show_results = self.active_filter.is_some() || !self.query.trim().is_empty();
+        let section_label = self
+            .active_filter
+            .map(|f| f.section_label())
+            .unwrap_or("Results");
 
         let mut root_col = div()
             .relative()
@@ -1300,7 +1860,7 @@ impl GlimmerRoot {
                         .pb(px(4.0))
                         .text_size(px(11.0))
                         .text_color(rgb(palette.text_secondary))
-                        .child("Results"),
+                        .child(section_label),
                 )
                 // Results list (relative viewport with smooth sliding highlight pill and native alpha fade)
                 .child({
@@ -1309,7 +1869,7 @@ impl GlimmerRoot {
                         .flex()
                         .flex_col()
                         .flex_1()
-                        .min_h_0()
+                        .min_h(px(LAUNCHER_ROW_HEIGHT + 6.0))
                         .px(px(8.0))
                         .pb(px(6.0))
                         .overflow_hidden();
@@ -1513,6 +2073,7 @@ impl GlimmerRoot {
                         Action::OpenPath(_) | Action::LaunchApp { .. } => &["↵"],
                         Action::RevealInFileManager(_) => &["Ctrl", "↵"],
                         Action::CopyToClipboard(_) => &["Ctrl", "Y"],
+                        Action::CopyResult(_) => &["↵"],
                         Action::OpenSettings => &["Ctrl", ","],
                         Action::ReindexFiles | Action::QuitApp => &[],
                     };
@@ -1577,8 +2138,9 @@ impl GlimmerRoot {
     }
 
     fn render_settings(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = SettingsRow::all();
+        let rows = SettingsRow::for_tab(self.settings_tab);
         let active_idx = self.settings_index;
+        let tabs_focused = self.settings_tabs_focused;
         let view = cx.entity().clone();
 
         let hotkey_value = if self.recording_hotkey {
@@ -1606,6 +2168,22 @@ impl GlimmerRoot {
                 .join(", ")
         };
 
+        let apps_shortcut_value = if self.editing_shortcut == Some(ActivePluginFilter::Apps) {
+            format!("{}_", self.shortcut_input)
+        } else {
+            self.config.apps_shortcut.clone()
+        };
+        let files_shortcut_value = if self.editing_shortcut == Some(ActivePluginFilter::Files) {
+            format!("{}_", self.shortcut_input)
+        } else {
+            self.config.files_shortcut.clone()
+        };
+        let calc_shortcut_value = if self.editing_shortcut == Some(ActivePluginFilter::Calc) {
+            format!("{}_", self.shortcut_input)
+        } else {
+            self.config.calc_shortcut.clone()
+        };
+
         let mut list_container = div()
             .id("glimmer-settings-scroll")
             .flex()
@@ -1614,29 +2192,29 @@ impl GlimmerRoot {
             .overflow_y_scroll()
             .track_scroll(&self.settings_scroll)
             .gap(px(SETTINGS_ROW_GAP))
-            .p(px(SETTINGS_PAD_TOP));
+            .px(px(SETTINGS_LIST_PAD_X));
 
         for (ix, row) in rows.iter().copied().enumerate() {
-            let focused = ix == active_idx;
+            let focused = !tabs_focused && ix == active_idx;
             let (title, subtitle, value) = match row {
                 SettingsRow::Hotkey => (
-                    "Launch Hotkey",
-                    self.hotkey_manager.backend_label(),
+                    "Launch Hotkey".to_string(),
+                    self.hotkey_manager.backend_label().to_string(),
                     hotkey_value.clone(),
                 ),
                 SettingsRow::ConfigureOsShortcut => (
-                    "Configure Global Shortcut",
-                    "Open the desktop's native GlobalShortcuts portal dialog",
+                    "Configure Global Shortcut".to_string(),
+                    "Open the desktop's native GlobalShortcuts portal dialog".to_string(),
                     "Press ↵".into(),
                 ),
                 SettingsRow::SearchRoots => (
-                    "Search Roots",
-                    "Press ↵ to add a directory, Backspace to remove last",
+                    "Search Roots".to_string(),
+                    "Press ↵ to add a directory, Backspace to remove last".to_string(),
                     roots_label.clone(),
                 ),
                 SettingsRow::ShowHidden => (
-                    "Show Hidden Files",
-                    "Include dotfiles when scanning search roots",
+                    "Show Hidden Files".to_string(),
+                    "Include dotfiles when scanning search roots".to_string(),
                     if self.config.show_hidden {
                         "ON".into()
                     } else {
@@ -1644,13 +2222,13 @@ impl GlimmerRoot {
                     },
                 ),
                 SettingsRow::MaxResults => (
-                    "Max Results",
-                    "Use ← / → or ↵ to adjust result limit",
+                    "Max Results".to_string(),
+                    "Use ← / → or ↵ to adjust result limit".to_string(),
                     self.config.max_results.to_string(),
                 ),
                 SettingsRow::StartInTray => (
-                    "Start Minimized to Tray",
-                    "Keep Glimmer hidden in the system tray on startup",
+                    "Start Minimized to Tray".to_string(),
+                    "Keep Glimmer hidden in the system tray on startup".to_string(),
                     if self.config.start_in_tray {
                         "ON".into()
                     } else {
@@ -1658,8 +2236,8 @@ impl GlimmerRoot {
                     },
                 ),
                 SettingsRow::Blur => (
-                    "Blur",
-                    "Use translucent window background blur",
+                    "Blur".to_string(),
+                    "Use translucent window background blur".to_string(),
                     if self.config.blur {
                         "ON".into()
                     } else {
@@ -1667,15 +2245,140 @@ impl GlimmerRoot {
                     },
                 ),
                 SettingsRow::Theme => (
-                    "Theme",
-                    "Use ← / → or ↵ to switch System / Light / Dark",
+                    "Theme".to_string(),
+                    "Use ← / → or ↵ to switch System / Light / Dark".to_string(),
                     self.config.theme.label().into(),
                 ),
+                SettingsRow::AppSearch => (
+                    "App Search".to_string(),
+                    format!(
+                        "Type \"{}\" + Space to filter · ↵ Toggle · ←/→ Edit shortcut",
+                        self.config.apps_shortcut
+                    ),
+                    if self.config.apps_enabled {
+                        "ON".into()
+                    } else {
+                        "OFF".into()
+                    },
+                ),
+                SettingsRow::FileSearch => (
+                    "File Search".to_string(),
+                    format!(
+                        "Type \"{}\" + Space to filter · ↵ Toggle · ←/→ Edit shortcut",
+                        self.config.files_shortcut
+                    ),
+                    if self.config.files_enabled {
+                        "ON".into()
+                    } else {
+                        "OFF".into()
+                    },
+                ),
+                SettingsRow::Calculator => (
+                    "Calculator".to_string(),
+                    format!(
+                        "Type expressions directly or \"{}\" + Space · ↵ Toggle · ←/→ Edit shortcut",
+                        self.config.calc_shortcut
+                    ),
+                    if self.config.calc_enabled {
+                        "ON".into()
+                    } else {
+                        "OFF".into()
+                    },
+                ),
                 SettingsRow::Back => (
-                    "Back to Launcher",
-                    "Or press Esc at any time",
+                    "Back to Launcher".to_string(),
+                    "Or press Esc at any time".to_string(),
                     "←".into(),
                 ),
+            };
+
+            let badge_bg = rgba(lerp_rgb_to_rgba(
+                palette.bg_keycap,
+                palette.bg_keycap_blur,
+                self.blur_t,
+            ));
+            let badge_text = if focused {
+                rgb(palette.text_primary)
+            } else {
+                rgb(palette.text_secondary)
+            };
+
+            let right_controls = match row {
+                SettingsRow::AppSearch | SettingsRow::FileSearch | SettingsRow::Calculator => {
+                    let filter = match row {
+                        SettingsRow::AppSearch => ActivePluginFilter::Apps,
+                        SettingsRow::FileSearch => ActivePluginFilter::Files,
+                        _ => ActivePluginFilter::Calc,
+                    };
+                    let is_editing = self.editing_shortcut == Some(filter);
+                    let shortcut_text = match filter {
+                        ActivePluginFilter::Apps => apps_shortcut_value.clone(),
+                        ActivePluginFilter::Files => files_shortcut_value.clone(),
+                        ActivePluginFilter::Calc => calc_shortcut_value.clone(),
+                    };
+                    let view_shortcut = view.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .squircle()
+                                .bg(badge_bg)
+                                .border_1()
+                                .border_color(if is_editing {
+                                    rgb(palette.text_secondary).into()
+                                } else {
+                                    rgba(lerp_rgb_to_rgba(
+                                        palette.border_keycap,
+                                        palette.border_keycap_blur,
+                                        self.blur_t,
+                                    ))
+                                })
+                                .text_size(px(10.5))
+                                .text_color(if is_editing || focused {
+                                    rgb(palette.text_primary)
+                                } else {
+                                    rgb(palette.text_secondary)
+                                })
+                                .cursor_pointer()
+                                .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    view_shortcut.update(cx, |this, cx| {
+                                        this.settings_tabs_focused = false;
+                                        this.settings_index = ix;
+                                        this.animate_settings_highlight(cx);
+                                        this.start_editing_shortcut(filter, cx);
+                                    });
+                                })
+                                .child(shortcut_text),
+                        )
+                        .child(
+                            div()
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .squircle()
+                                .bg(badge_bg)
+                                .text_size(px(10.5))
+                                .text_color(badge_text)
+                                .child(value),
+                        )
+                        .into_any_element()
+                }
+                _ => div()
+                    .px(px(5.0))
+                    .py(px(1.0))
+                    .rounded(px(4.0))
+                    .squircle()
+                    .bg(badge_bg)
+                    .text_size(px(10.5))
+                    .text_color(badge_text)
+                    .child(value)
+                    .into_any_element(),
             };
 
             let view_row = view.clone();
@@ -1689,9 +2392,11 @@ impl GlimmerRoot {
                     .h(px(SETTINGS_ROW_HEIGHT))
                     .px(px(10.0))
                     .rounded(px(8.0))
+                    .squircle()
                     .cursor_pointer()
                     .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                         view_row.update(cx, |this, cx| {
+                            this.settings_tabs_focused = false;
                             this.settings_index = ix;
                             this.animate_settings_highlight(cx);
                             this.activate_settings_row(row, window, cx);
@@ -1701,90 +2406,152 @@ impl GlimmerRoot {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(1.0))
+                            .gap(px(0.0))
                             .child(
                                 div()
-                                    .text_size(px(12.5))
+                                    .text_size(px(12.0))
                                     .text_color(rgb(palette.text_primary))
                                     .child(title),
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.0))
+                                    .text_size(px(9.5))
                                     .text_color(rgb(palette.text_muted))
                                     .child(subtitle),
                             ),
                     )
-                    .child(
-                        div()
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .squircle()
-                            .bg(rgba(lerp_rgb_to_rgba(
-                                palette.bg_keycap,
-                                palette.bg_keycap_blur,
-                                self.blur_t,
-                            )))
-                            .text_size(px(11.0))
-                            .text_color(if focused {
-                                rgb(palette.text_primary)
-                            } else {
-                                rgb(palette.text_secondary)
-                            })
-                            .child(value),
-                    ),
+                    .child(right_controls),
             );
         }
+
+        let mut tab_bar = div()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .p(px(2.0))
+            .rounded(px(7.0))
+            .squircle()
+            .bg(rgba(lerp_rgb_to_rgba(
+                palette.bg_keycap,
+                palette.bg_keycap_blur,
+                self.blur_t,
+            )))
+            .border_1()
+            .border_color(if tabs_focused {
+                rgb(palette.text_secondary).into()
+            } else {
+                rgba(lerp_rgb_to_rgba(
+                    palette.border_keycap,
+                    palette.border_keycap_blur,
+                    self.blur_t,
+                ))
+            });
+
+        for tab in SettingsTab::all().iter().copied() {
+            let is_active = tab == self.settings_tab;
+            let tab_view = view.clone();
+            let mut tab_el = div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(px(10.0))
+                .h(px(22.0))
+                .rounded(px(5.0))
+                .squircle()
+                .text_size(px(11.5))
+                .cursor_pointer()
+                .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                    tab_view.update(cx, |this, cx| {
+                        this.settings_tabs_focused = true;
+                        this.switch_settings_tab(tab, cx);
+                    });
+                })
+                .child(tab.label());
+            if is_active {
+                tab_el = tab_el
+                    .bg(rgba(lerp_rgb_to_rgba(
+                        palette.bg_row_selected,
+                        palette.bg_row_selected_blur,
+                        self.blur_t,
+                    )))
+                    .text_color(rgb(palette.text_primary));
+            } else {
+                tab_el = tab_el.text_color(rgb(palette.text_secondary));
+            }
+            tab_bar = tab_bar.child(tab_el);
+        }
+
+        let default_hint = if tabs_focused {
+            "←→ Switch Tab · ↓ Rows · Tab Switch · Esc Back"
+        } else {
+            "↑↓ Move · Tab Switch Tab · ↵ / Space Activate"
+        };
 
         div()
             .flex()
             .flex_col()
             .size_full()
-            // Header
+            // Header with Settings / Plugins tabs at the top
             .child(
                 div()
                     .flex()
                     .flex_shrink_0()
                     .items_center()
                     .justify_between()
-                    .px(px(16.0))
-                    .h(px(52.0))
+                    .px(px(10.0))
+                    .pt(px(10.0))
+                    .pb(px(10.0))
+                    .child(tab_bar)
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .text_size(px(15.0))
-                            .text_color(rgb(palette.text_primary))
-                            .child("Glimmer Settings"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
+                            .pr(px(4.0))
+                            .text_size(px(10.5))
                             .text_color(rgb(palette.text_muted))
                             .child(SharedString::from(
                                 Config::config_path().display().to_string(),
                             )),
                     ),
             )
-            // Settings rows (relative viewport with smooth sliding highlight pill)
+            // Settings rows (relative viewport with smooth sliding highlight pill and native alpha fade)
             .child({
-                let scroll_y: f32 = self.settings_scroll.offset().y.into();
+                let scroll_y = f32::from(self.settings_scroll.offset().y);
+                let max_scroll_y = f32::from(self.settings_scroll.max_offset().y);
+                let viewport_h = f32::from(self.settings_scroll.bounds().size.height);
                 let pill_top = self.settings_highlight_y + scroll_y;
+                let remaining_scroll = (max_scroll_y + scroll_y).max(0.0);
+                let fade_strength = if max_scroll_y <= 1.0 {
+                    0.0
+                } else {
+                    let rt = (remaining_scroll / 32.0).clamp(0.0, 1.0);
+                    rt * rt * (3.0 - 2.0 * rt)
+                };
+                let highlight_factor = if viewport_h <= 1.0 || tabs_focused {
+                    1.0
+                } else {
+                    let dist_from_bottom = (viewport_h - (pill_top + SETTINGS_ROW_HEIGHT)).max(0.0);
+                    let ht = (dist_from_bottom / SETTINGS_ROW_HEIGHT).clamp(0.0, 1.0);
+                    ht * ht * (3.0 - 2.0 * ht)
+                };
+                let fade_bottom = 24.0 * fade_strength * highlight_factor;
 
-                div()
+                let mut viewport = div()
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_hidden()
-                    .child(
+                    .overflow_hidden();
+
+                if !rows.is_empty() && fade_bottom > 0.5 {
+                    viewport = viewport.fade_edges(px(0.0), px(fade_bottom));
+                }
+
+                if !tabs_focused {
+                    viewport = viewport.child(
                         div()
                             .absolute()
                             .top(px(pill_top))
-                            .left(px(SETTINGS_PAD_TOP))
-                            .right(px(SETTINGS_PAD_TOP))
+                            .left(px(SETTINGS_LIST_PAD_X))
+                            .right(px(SETTINGS_LIST_PAD_X))
                             .h(px(SETTINGS_ROW_HEIGHT))
                             .rounded(px(8.0))
                             .squircle()
@@ -1793,8 +2560,10 @@ impl GlimmerRoot {
                                 palette.bg_row_selected_blur,
                                 self.blur_t,
                             ))),
-                    )
-                    .child(list_container)
+                    );
+                }
+
+                viewport.child(list_container)
             })
             // Footer
             .child(
@@ -1804,16 +2573,17 @@ impl GlimmerRoot {
                     .items_center()
                     .justify_between()
                     .px(px(10.0))
-                    .pt(px(6.0))
+                    .pt(px(10.0))
                     .pb(px(10.0))
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .pl(px(4.0))
+                            .text_size(px(11.0))
                             .text_color(rgb(palette.text_muted))
                             .child(
                                 self.status_message
                                     .clone()
-                                    .unwrap_or_else(|| "↑↓ / Tab Move · ↵ / Space Activate".into()),
+                                    .unwrap_or_else(|| default_hint.into()),
                             ),
                     )
                     .child(
@@ -1824,7 +2594,7 @@ impl GlimmerRoot {
                                 .flex()
                                 .items_center()
                                 .gap(px(6.0))
-                                .px(px(12.0))
+                                .px(px(14.0))
                                 .h(px(36.0))
                                 .text_size(px(11.5))
                                 .text_color(rgb(palette.text_secondary))

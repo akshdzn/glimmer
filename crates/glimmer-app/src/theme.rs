@@ -53,8 +53,8 @@ impl Palette {
             glass_pill_rim_b_blur: 0xffffff56,
             glass_pill_shadow: 0x00000040,
             text_primary: 0xf0f0f2,
-            text_secondary: 0x8e8e93,
-            text_muted: 0x636369,
+            text_secondary: 0xb8b8bf,
+            text_muted: 0x9c9ca6,
         }
     }
 
@@ -80,8 +80,8 @@ impl Palette {
             glass_pill_rim_b_blur: 0xffffff66,
             glass_pill_shadow: 0x00000022,
             text_primary: 0x1c1c1e,
-            text_secondary: 0x636366,
-            text_muted: 0x8e8e93,
+            text_secondary: 0x48484d,
+            text_muted: 0x636369,
         }
     }
 }
@@ -117,6 +117,7 @@ impl Theme {
     pub const ICON_DIR_BG: u32 = 0x3f8f8b;
     pub const ICON_FILE_BG: u32 = 0x3a3a40;
     pub const ICON_APP_BG: u32 = 0xe07a3d;
+    pub const ICON_CALC_BG: u32 = 0x2e9e6b;
 
     pub const WINDOW_WIDTH: f32 = 660.0;
     pub const WINDOW_HEIGHT: f32 = 420.0;

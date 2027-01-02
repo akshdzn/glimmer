@@ -13,6 +13,7 @@ impl GlimmerAssets {
     pub const SETTINGS: &'static str = "icons/settings.svg";
     pub const REFRESH: &'static str = "icons/refresh.svg";
     pub const QUIT: &'static str = "icons/quit.svg";
+    pub const CALCULATOR: &'static str = "icons/calculator.svg";
 
     const ALL: &'static [(&'static str, &'static [u8])] = &[
         (Self::APP, include_bytes!("../assets/icons/app.svg")),
@@ -28,6 +29,10 @@ impl GlimmerAssets {
         ),
         (Self::REFRESH, include_bytes!("../assets/icons/refresh.svg")),
         (Self::QUIT, include_bytes!("../assets/icons/quit.svg")),
+        (
+            Self::CALCULATOR,
+            include_bytes!("../assets/icons/calculator.svg"),
+        ),
     ];
 }
 

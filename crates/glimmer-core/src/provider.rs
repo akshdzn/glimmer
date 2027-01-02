@@ -46,9 +46,18 @@ impl ProviderRegistry {
     }
 
     pub fn search(&self, query: &Query) -> Vec<SearchItem> {
+        self.search_filtered(query, |_| true)
+    }
+
+    pub fn search_filtered<F>(&self, query: &Query, enabled: F) -> Vec<SearchItem>
+    where
+        F: Fn(&str) -> bool,
+    {
         let mut results = Vec::new();
         for provider in &self.providers {
-            results.extend(provider.search(query));
+            if enabled(provider.id()) {
+                results.extend(provider.search(query));
+            }
         }
         results.sort_by(|a, b| {
             b.score
@@ -107,5 +116,9 @@ mod tests {
         let res = reg.search(&Query::new("", 3));
         let titles: Vec<_> = res.iter().map(|i| i.title.as_str()).collect();
         assert_eq!(titles, vec!["top", "high", "mid"]);
+
+        let filtered = reg.search_filtered(&Query::new("", 3), |id| id == "a");
+        let filtered_titles: Vec<_> = filtered.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(filtered_titles, vec!["high", "low"]);
     }
 }

@@ -1,4 +1,5 @@
 mod assets;
+mod calc;
 mod commands;
 mod events;
 mod hotkey;
@@ -7,6 +8,7 @@ mod tray;
 mod views;
 
 use crate::assets::GlimmerAssets;
+use crate::calc::CalculatorProvider;
 use crate::commands::BuiltinCommandProvider;
 use crate::events::AppEvent;
 use crate::hotkey::HotkeyManager;
@@ -45,10 +47,12 @@ fn main() {
 
     let apps_provider = Arc::new(AppSearchProvider::new());
     let files_provider = Arc::new(FileSearchProvider::new(config.clone()));
+    let calc_provider = Arc::new(CalculatorProvider::new());
     let cmd_provider = Arc::new(BuiltinCommandProvider::new());
 
     let mut registry = ProviderRegistry::new();
     registry.register(Arc::clone(&cmd_provider));
+    registry.register(Arc::clone(&calc_provider));
     registry.register(Arc::clone(&apps_provider));
     registry.register(Arc::clone(&files_provider));
     registry.start_all();
@@ -92,6 +96,7 @@ fn main() {
                 &registry,
                 &apps_provider,
                 &files_provider,
+                &calc_provider,
                 &hotkey_manager,
                 &state,
                 cx,
@@ -108,6 +113,7 @@ fn main() {
         let registry_bg = Arc::clone(&registry);
         let apps_bg = Arc::clone(&apps_provider);
         let files_bg = Arc::clone(&files_provider);
+        let calc_bg = Arc::clone(&calc_provider);
         let hotkey_bg = Arc::clone(&hotkey_manager);
 
         cx.spawn(async move |cx| {
@@ -137,6 +143,7 @@ fn main() {
                                 &registry_bg,
                                 &apps_bg,
                                 &files_bg,
+                                &calc_bg,
                                 &hotkey_bg,
                                 &state_bg,
                                 cx,
@@ -150,6 +157,7 @@ fn main() {
                                 &registry_bg,
                                 &apps_bg,
                                 &files_bg,
+                                &calc_bg,
                                 &hotkey_bg,
                                 &state_bg,
                                 cx,
@@ -163,6 +171,7 @@ fn main() {
                                 &registry_bg,
                                 &apps_bg,
                                 &files_bg,
+                                &calc_bg,
                                 &hotkey_bg,
                                 &state_bg,
                                 cx,
@@ -227,6 +236,7 @@ fn open_or_focus_window(
     registry: &Arc<ProviderRegistry>,
     apps_provider: &Arc<AppSearchProvider>,
     files_provider: &Arc<FileSearchProvider>,
+    calc_provider: &Arc<CalculatorProvider>,
     hotkey_manager: &Arc<HotkeyManager>,
     state: &Arc<Mutex<WindowState>>,
     cx: &mut App,
@@ -281,6 +291,7 @@ fn open_or_focus_window(
     let registry_c = Arc::clone(registry);
     let apps_c = Arc::clone(apps_provider);
     let files_c = Arc::clone(files_provider);
+    let calc_c = Arc::clone(calc_provider);
     let hotkey_c = Arc::clone(hotkey_manager);
     let state_c = Arc::clone(state);
 
@@ -293,6 +304,7 @@ fn open_or_focus_window(
                 registry_c,
                 apps_c,
                 files_c,
+                calc_c,
                 hotkey_c,
                 os_shortcut_label,
                 status_message,
