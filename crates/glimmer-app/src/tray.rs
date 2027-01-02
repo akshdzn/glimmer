@@ -1,14 +1,25 @@
 use crate::events::AppEvent;
 use std::sync::mpsc::Sender;
 
+/// Handle that keeps the system tray icon alive on the main thread on macOS/Windows.
+pub struct TrayHandle {
+    #[cfg(not(target_os = "linux"))]
+    _tray: Option<tray_icon::TrayIcon>,
+}
+
 /// Spawn the system tray icon using pure-Rust `ksni` (StatusNotifierItem over D-Bus) on Linux,
 /// and `tray-icon` on macOS/Windows.
-pub fn spawn_tray(tx: Sender<AppEvent>) {
+pub fn spawn_tray(tx: Sender<AppEvent>) -> TrayHandle {
     #[cfg(target_os = "linux")]
-    spawn_ksni_tray(tx);
+    {
+        spawn_ksni_tray(tx);
+        TrayHandle {}
+    }
 
     #[cfg(not(target_os = "linux"))]
-    spawn_native_tray(tx);
+    {
+        spawn_native_tray(tx)
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -113,9 +124,10 @@ fn spawn_ksni_tray(tx: Sender<AppEvent>) {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn spawn_native_tray(tx: Sender<AppEvent>) {
-    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+fn spawn_native_tray(tx: Sender<AppEvent>) -> TrayHandle {
+    use tracing::warn;
     use tray_icon::TrayIconBuilder;
+    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 
     let menu = Menu::new();
     let show_item = MenuItem::new("Show Glimmer", true, None);
@@ -131,16 +143,22 @@ fn spawn_native_tray(tx: Sender<AppEvent>) {
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&quit_item);
 
-    let _tray = TrayIconBuilder::new()
+    // Keep tray handle on the main thread; `TrayIcon` is `!Send` on Windows/macOS.
+    let tray = match TrayIconBuilder::new()
         .with_tooltip("Glimmer")
         .with_menu(Box::new(menu))
-        .build();
+        .build()
+    {
+        Ok(tray) => Some(tray),
+        Err(err) => {
+            warn!("Could not register tray icon: {err}");
+            None
+        }
+    };
 
     std::thread::Builder::new()
         .name("glimmer-tray-events".into())
         .spawn(move || {
-            // Keep tray handle alive on platforms where dropping removes the icon.
-            let _keep_tray = _tray;
             while let Ok(event) = MenuEvent::receiver().recv() {
                 if event.id == show_id {
                     let _ = tx.send(AppEvent::ShowLauncher);
@@ -153,4 +171,6 @@ fn spawn_native_tray(tx: Sender<AppEvent>) {
             }
         })
         .expect("failed to spawn tray events thread");
+
+    TrayHandle { _tray: tray }
 }

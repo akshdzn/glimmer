@@ -7,6 +7,8 @@ mod sys;
 mod theme;
 mod tray;
 mod views;
+#[cfg(target_os = "windows")]
+mod win32;
 
 use crate::assets::GlimmerAssets;
 use crate::calc::CalculatorProvider;
@@ -21,10 +23,13 @@ use glimmer_apps::AppSearchProvider;
 use glimmer_core::{Config, ProviderRegistry};
 use glimmer_files::FileSearchProvider;
 use gpui::{
-    App, AppContext, Bounds, Corners, Entity, QuitMode, TitlebarOptions,
-    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowHandle, WindowOptions, px,
-    size,
+    App, AppContext, Bounds, Corners, Entity, QuitMode, WindowBackgroundAppearance, WindowBounds,
+    WindowHandle, WindowOptions, px, size,
 };
+#[cfg(target_os = "windows")]
+use gpui::WindowKind;
+#[cfg(not(target_os = "windows"))]
+use gpui::{TitlebarOptions, WindowDecorations};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use tracing::{info, warn};
@@ -63,7 +68,7 @@ fn main() {
     let registry = Arc::new(registry);
 
     let (tx, rx) = mpsc::channel::<AppEvent>();
-    tray::spawn_tray(tx.clone());
+    let _tray = tray::spawn_tray(tx.clone());
     let hotkey_manager = Arc::new(HotkeyManager::start(config.hotkey.clone(), tx.clone()));
 
     let state = Arc::new(Mutex::new(WindowState {
@@ -250,6 +255,8 @@ fn open_or_focus_window(
         let updated = handle.update(cx, |root, window, cx| {
             root.set_pane(pane, window, cx);
             window.activate_window();
+            #[cfg(target_os = "windows")]
+            win32::force_focus(window);
         });
         if updated.is_ok() {
             return;
@@ -263,13 +270,16 @@ fn open_or_focus_window(
 
     let latest_config = Config::load();
     // Always open at full height so the compositor centers the expanded palette.
-    // In blur mode, GlimmerRoot shrinks the window height to match the card after
-    // the initial frame so the top edge stays anchored in the Raycast position.
+    // On Linux/macOS blur mode, GlimmerRoot shrinks the window height to match the card
+    // after the initial frame so the top edge stays anchored in the Raycast position.
     let bounds = Bounds::centered(
         None,
         size(px(Theme::WINDOW_WIDTH), px(Theme::WINDOW_HEIGHT)),
         cx,
     );
+    #[cfg(target_os = "windows")]
+    let window_background = WindowBackgroundAppearance::Transparent;
+    #[cfg(not(target_os = "windows"))]
     let window_background = if latest_config.blur {
         WindowBackgroundAppearance::Blurred
     } else {
@@ -277,11 +287,19 @@ fn open_or_focus_window(
     };
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        #[cfg(target_os = "windows")]
+        kind: WindowKind::PopUp,
+        #[cfg(target_os = "windows")]
+        titlebar: None,
+        #[cfg(not(target_os = "windows"))]
         titlebar: Some(TitlebarOptions {
             title: Some("Glimmer".into()),
             appears_transparent: true,
             ..Default::default()
         }),
+        #[cfg(target_os = "windows")]
+        window_decorations: None,
+        #[cfg(not(target_os = "windows"))]
         window_decorations: Some(WindowDecorations::Client),
         window_background,
         is_resizable: false,
@@ -316,6 +334,8 @@ fn open_or_focus_window(
             )
         });
         root.update(cx, |r, cx| r.focus_input(window, cx));
+        #[cfg(target_os = "windows")]
+        win32::force_focus(window);
         root
     });
 

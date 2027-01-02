@@ -16,7 +16,7 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PathBuilder, Render,
     ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
     UniformListScrollHandle, Window, WindowBackgroundAppearance, canvas, div, img,
-    linear_color_stop, linear_gradient, point, px, rgb, rgba, size, svg, uniform_list,
+    linear_color_stop, linear_gradient, point, px, rgb, rgba, svg, uniform_list,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -248,6 +248,7 @@ pub struct GlimmerRoot {
     // Window height animation
     window_height: f32,
     resize_anim_gen: usize,
+    #[cfg(not(target_os = "windows"))]
     blur_frames_rendered: u8,
     blur_t: f32,
     blur_anim_gen: usize,
@@ -297,7 +298,7 @@ impl GlimmerRoot {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
-        let initial_blur = config.blur;
+        let initial_blur = !cfg!(target_os = "windows") && config.blur;
         let mut this = Self {
             pane: initial_pane,
             focus_handle,
@@ -328,6 +329,7 @@ impl GlimmerRoot {
                 Theme::WINDOW_HEIGHT
             },
             resize_anim_gen: 0,
+            #[cfg(not(target_os = "windows"))]
             blur_frames_rendered: 0,
             blur_t: if initial_blur { 1.0 } else { 0.0 },
             blur_anim_gen: 0,
@@ -1570,25 +1572,35 @@ impl GlimmerRoot {
                 cx.notify();
             }
             SettingsRow::Blur => {
-                self.config.blur = !self.config.blur;
-                if self.config.blur {
-                    window.set_background_appearance(WindowBackgroundAppearance::Blurred);
-                    self.blur_appearance_active = true;
+                #[cfg(target_os = "windows")]
+                {
+                    let _ = window;
+                    self.status_message = Some("Blur is disabled on Windows".into());
+                    cx.notify();
                 }
-                self.animate_blur(cx);
-                let target_h = if self.config.blur {
-                    self.window_height.clamp(Theme::SEARCH_BAR_HEIGHT, Theme::WINDOW_HEIGHT)
-                } else {
-                    Theme::WINDOW_HEIGHT
-                };
-                window.resize(size(px(Theme::WINDOW_WIDTH), px(target_h)));
-                self.status_message = Some(if self.config.blur {
-                    "Blur enabled (depends on OS compositor)".into()
-                } else {
-                    "Blur disabled".into()
-                });
-                self.save_config();
-                cx.notify();
+                #[cfg(not(target_os = "windows"))]
+                {
+                    self.config.blur = !self.config.blur;
+                    if self.config.blur {
+                        window.set_background_appearance(WindowBackgroundAppearance::Blurred);
+                        self.blur_appearance_active = true;
+                    }
+                    self.animate_blur(cx);
+                    let target_h = if self.config.blur {
+                        self.window_height
+                            .clamp(Theme::SEARCH_BAR_HEIGHT, Theme::WINDOW_HEIGHT)
+                    } else {
+                        Theme::WINDOW_HEIGHT
+                    };
+                    window.resize(gpui::size(px(Theme::WINDOW_WIDTH), px(target_h)));
+                    self.status_message = Some(if self.config.blur {
+                        "Blur enabled (depends on OS compositor)".into()
+                    } else {
+                        "Blur disabled".into()
+                    });
+                    self.save_config();
+                    cx.notify();
+                }
             }
             SettingsRow::Theme => {
                 self.config.theme = self.config.theme.next();
@@ -3868,6 +3880,7 @@ impl Render for GlimmerRoot {
             self.theme_t.unwrap_or(if target_is_dark { 1.0 } else { 0.0 }),
         );
         let card_height = self.window_height.clamp(Theme::SEARCH_BAR_HEIGHT, Theme::WINDOW_HEIGHT);
+        #[cfg(not(target_os = "windows"))]
         if self.config.blur {
             // Wait a couple frames so Wayland/Mutter commits the centered full-height
             // initial placement before shrinking the window height to the compact bar.
@@ -3877,7 +3890,7 @@ impl Render for GlimmerRoot {
             } else {
                 let current_h: f32 = window.viewport_size().height.into();
                 if (current_h - card_height).abs() > 0.5 {
-                    window.resize(size(px(Theme::WINDOW_WIDTH), px(card_height)));
+                    window.resize(gpui::size(px(Theme::WINDOW_WIDTH), px(card_height)));
                 }
             }
         }
